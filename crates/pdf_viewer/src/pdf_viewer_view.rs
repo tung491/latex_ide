@@ -2365,3 +2365,190 @@ impl Item for PdfViewerView {
 
     fn to_item_events(_event: &Self::Event, _f: &mut dyn FnMut(workspace::item::ItemEvent)) {}
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn test_parse_synctex_output_basic() {
+        let output = "\
+SyncTeX result:
+Output:/path/to/doc.pdf
+Page:1
+x:72.0
+y:650.0
+h:133.768
+v:654.413
+W:343.711
+H:9.963
+before:
+offset:0
+middle:
+after:";
+
+        let result = parse_synctex_output(output).unwrap().unwrap();
+        assert_eq!(result.page, 1);
+        assert!((result.x - 133.768).abs() < 0.001);
+        assert!((result.y - 654.413).abs() < 0.001);
+        assert!((result.width - 343.711).abs() < 0.001);
+        assert!((result.height - 9.963).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_parse_synctex_output_xy_fallback() {
+        let output = "\
+Page:2
+x:100.5
+y:200.3";
+
+        let result = parse_synctex_output(output).unwrap().unwrap();
+        assert_eq!(result.page, 2);
+        assert!((result.x - 100.5).abs() < 0.001);
+        assert!((result.y - 200.3).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_parse_synctex_output_hv_preferred_over_xy() {
+        let output = "\
+Page:1
+x:10.0
+y:20.0
+h:30.0
+v:40.0
+W:50.0
+H:60.0";
+
+        let result = parse_synctex_output(output).unwrap().unwrap();
+        assert_eq!(result.page, 1);
+        assert!((result.x - 30.0).abs() < 0.001);
+        assert!((result.y - 40.0).abs() < 0.001);
+        assert!((result.width - 50.0).abs() < 0.001);
+        assert!((result.height - 60.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_parse_synctex_output_empty() {
+        let result = parse_synctex_output("").unwrap();
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_parse_synctex_output_missing_page() {
+        let output = "\
+x:72.0
+y:650.0
+h:133.768
+v:654.413";
+
+        let result = parse_synctex_output(output).unwrap();
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_parse_synctex_output_default_dimensions() {
+        let output = "\
+Page:3
+h:100.0
+v:200.0";
+
+        let result = parse_synctex_output(output).unwrap().unwrap();
+        assert_eq!(result.page, 3);
+        assert!((result.x - 100.0).abs() < 0.001);
+        assert!((result.y - 200.0).abs() < 0.001);
+        assert!((result.width - 0.0).abs() < 0.001);
+        assert!((result.height - 10.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_parse_synctex_inverse_basic() {
+        let output = "\
+SyncTeX result:
+Output:/home/user/doc.pdf
+Input:/home/user/chapter1.tex
+Line:42
+Column:5
+Offset:0
+Context:";
+
+        let pdf_path = Path::new("/home/user/doc.pdf");
+        let result = parse_synctex_inverse_output(output, pdf_path)
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.input, PathBuf::from("/home/user/chapter1.tex"));
+        assert_eq!(result.line, 42);
+        assert_eq!(result.column, 5);
+    }
+
+    #[test]
+    fn test_parse_synctex_inverse_relative_path() {
+        let output = "\
+Input:src/chapter1.tex
+Line:10
+Column:3";
+
+        let pdf_path = Path::new("/home/user/project/output/doc.pdf");
+        let result = parse_synctex_inverse_output(output, pdf_path)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            result.input,
+            PathBuf::from("/home/user/project/output/src/chapter1.tex")
+        );
+        assert_eq!(result.line, 10);
+        assert_eq!(result.column, 3);
+    }
+
+    #[test]
+    fn test_parse_synctex_inverse_absolute_path() {
+        let output = "\
+Input:/absolute/path/to/main.tex
+Line:100
+Column:0";
+
+        let pdf_path = Path::new("/different/dir/doc.pdf");
+        let result = parse_synctex_inverse_output(output, pdf_path)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            result.input,
+            PathBuf::from("/absolute/path/to/main.tex")
+        );
+        assert_eq!(result.line, 100);
+        assert_eq!(result.column, 0);
+    }
+
+    #[test]
+    fn test_parse_synctex_inverse_empty() {
+        let pdf_path = Path::new("/home/user/doc.pdf");
+        let result = parse_synctex_inverse_output("", pdf_path).unwrap();
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_parse_synctex_inverse_missing_line() {
+        let output = "\
+Input:/home/user/chapter1.tex
+Column:5";
+
+        let pdf_path = Path::new("/home/user/doc.pdf");
+        let result = parse_synctex_inverse_output(output, pdf_path).unwrap();
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_parse_synctex_inverse_default_column() {
+        let output = "\
+Input:/home/user/main.tex
+Line:7";
+
+        let pdf_path = Path::new("/home/user/doc.pdf");
+        let result = parse_synctex_inverse_output(output, pdf_path)
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.input, PathBuf::from("/home/user/main.tex"));
+        assert_eq!(result.line, 7);
+        assert_eq!(result.column, 0);
+    }
+}
