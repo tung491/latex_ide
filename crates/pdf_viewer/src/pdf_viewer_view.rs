@@ -1,25 +1,29 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use editor::{Editor, EditorElement, EditorEvent, EditorStyle};
 use gpui::{
-    img, list, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ListAlignment, ListState, ParentElement, Render, RenderImage, SharedString, Styled,
-    Subscription, Task, TextStyle, Window,
+    anchored, canvas, deferred, img, list, App, Bounds, ClipboardItem, Context, Corner,
+    DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ListAlignment,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, Render, RenderImage, SharedString, Styled, Subscription, Task, TextStyle, Window,
 };
 use image::RgbaImage;
 use settings::Settings;
 use theme::ThemeSettings;
-use ui::{Tooltip, prelude::*};
+use ui::{ContextMenu, Tooltip, prelude::*};
 use workspace::item::Item;
 use workspace::Workspace;
 
 use crate::{
-    DismissSearch, FindNextInPdf, FindPreviousInPdf, FitToPage, FitToWidth, GoToPage, NextPage,
-    OpenPdfViewer, OpenPdfViewerToTheSide, PreviousPage, SearchInPdf, ToggleCaseSensitiveInPdf,
-    ZoomIn, ZoomOut,
+    CopyFromPdf, DismissSearch, FindNextInPdf, FindPreviousInPdf, FitToPage, FitToWidth, GoToPage,
+    NextPage, OpenPdfViewer, OpenPdfViewerToTheSide, PreviousPage, SearchInPdf,
+    ToggleCaseSensitiveInPdf, ZoomIn, ZoomOut,
 };
 
 const MIN_ZOOM: f32 = 0.25;
@@ -44,6 +48,19 @@ struct PageSearchData {
     page_bounds: mupdf::Rect,
 }
 
+#[derive(Clone, Debug)]
+struct SelectionPoint {
+    page_index: usize,
+    pdf_x: f32,
+    pdf_y: f32,
+}
+
+#[derive(Clone)]
+struct SelectionRect {
+    page_index: usize,
+    rect: mupdf::Rect,
+}
+
 pub struct PdfViewerView {
     focus_handle: FocusHandle,
     pdf_path: PathBuf,
@@ -65,6 +82,18 @@ pub struct PdfViewerView {
     _search_task: Task<()>,
     highlighted_pages: Vec<Option<Arc<RenderImage>>>,
     _subscriptions: Vec<Subscription>,
+    // Text selection state
+    selection_start: Option<SelectionPoint>,
+    selection_end: Option<SelectionPoint>,
+    is_selecting: bool,
+    selected_text: String,
+    selection_rects: Vec<SelectionRect>,
+    selection_highlighted_pages: Vec<Option<Arc<RenderImage>>>,
+    _selection_task: Task<()>,
+    // Page image bounds tracking (for mouse coordinate mapping)
+    page_image_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
+    // Context menu state
+    context_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
 }
 
 impl PdfViewerView {
@@ -100,6 +129,15 @@ impl PdfViewerView {
             _search_task: Task::ready(()),
             highlighted_pages: Vec::new(),
             _subscriptions: vec![editor_subscription],
+            selection_start: None,
+            selection_end: None,
+            is_selecting: false,
+            selected_text: String::new(),
+            selection_rects: Vec::new(),
+            selection_highlighted_pages: Vec::new(),
+            _selection_task: Task::ready(()),
+            page_image_bounds: Rc::new(RefCell::new(HashMap::default())),
+            context_menu: None,
         };
 
         this.load_pdf(window, cx);
@@ -138,6 +176,8 @@ impl PdfViewerView {
                     view.page_search_data = page_data;
                     view.rendered_pages = pages.into_iter().map(Some).collect();
                     view.highlighted_pages = vec![None; view.page_count];
+                    view.selection_highlighted_pages = vec![None; view.page_count];
+                    view.clear_selection();
                     view.error_message = None;
                     let scroll_top = view.list_state.logical_scroll_top();
                     view.list_state.reset(view.page_count);
@@ -153,6 +193,8 @@ impl PdfViewerView {
                     view.rendered_pages.clear();
                     view.page_search_data.clear();
                     view.highlighted_pages.clear();
+                    view.selection_highlighted_pages.clear();
+                    view.clear_selection();
                     view.error_message = Some(format!("{:#}", error));
                     view.list_state.reset(0);
                     cx.notify();
@@ -288,6 +330,405 @@ impl PdfViewerView {
                 self.highlighted_pages[page_idx] = Some(highlighted);
             }
         }
+    }
+
+    fn clear_selection(&mut self) {
+        self.selection_start = None;
+        self.selection_end = None;
+        self.is_selecting = false;
+        self.selected_text.clear();
+        self.selection_rects.clear();
+    }
+
+    fn window_pos_to_pdf_coords(
+        &self,
+        page_index: usize,
+        window_position: Point<Pixels>,
+    ) -> Option<(f32, f32)> {
+        let image_bounds = self.page_image_bounds.borrow();
+        let element_bounds = image_bounds.get(&page_index)?;
+        let page_data = self.page_search_data.get(page_index)?;
+        let page_bounds = &page_data.page_bounds;
+        let scale = (DEFAULT_DPI * self.zoom_level) / 72.0;
+        let position_in_page = Point::new(
+            window_position.x - element_bounds.origin.x,
+            window_position.y - element_bounds.origin.y,
+        );
+        let pdf_x = position_in_page.x.0 / scale + page_bounds.x0;
+        let pdf_y = position_in_page.y.0 / scale + page_bounds.y0;
+        Some((pdf_x, pdf_y))
+    }
+
+    fn page_index_at_position(&self, window_position: Point<Pixels>) -> Option<usize> {
+        let image_bounds = self.page_image_bounds.borrow();
+        for (page_idx, bounds) in image_bounds.iter() {
+            if bounds.contains(&window_position) {
+                return Some(*page_idx);
+            }
+        }
+        None
+    }
+
+    fn handle_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button == MouseButton::Right {
+            self.on_right_click(event, window, cx);
+            return;
+        }
+
+        if event.button != MouseButton::Left {
+            return;
+        }
+
+        let page_index = match self.page_index_at_position(event.position) {
+            Some(idx) => idx,
+            None => return,
+        };
+
+        if let Some((pdf_x, pdf_y)) = self.window_pos_to_pdf_coords(page_index, event.position) {
+            self.selection_start = Some(SelectionPoint {
+                page_index,
+                pdf_x,
+                pdf_y,
+            });
+            self.selection_end = None;
+            self.is_selecting = true;
+            self.selected_text.clear();
+            self.selection_rects.clear();
+            self.selection_highlighted_pages = vec![None; self.page_count];
+            self.context_menu = None;
+            cx.notify();
+        }
+    }
+
+    fn handle_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_selecting || event.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+
+        let page_index = self
+            .page_index_at_position(event.position)
+            .or_else(|| {
+                self.selection_start
+                    .as_ref()
+                    .map(|s| s.page_index)
+            })
+            .unwrap_or(0);
+
+        if let Some((pdf_x, pdf_y)) = self.window_pos_to_pdf_coords(page_index, event.position) {
+            self.selection_end = Some(SelectionPoint {
+                page_index,
+                pdf_x,
+                pdf_y,
+            });
+            self.update_selection_preview();
+            cx.notify();
+        }
+    }
+
+    fn handle_mouse_up(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button == MouseButton::Left && self.is_selecting {
+            let page_index = self
+                .page_index_at_position(event.position)
+                .or_else(|| {
+                    self.selection_end
+                        .as_ref()
+                        .or(self.selection_start.as_ref())
+                        .map(|s| s.page_index)
+                })
+                .unwrap_or(0);
+
+            if let Some((pdf_x, pdf_y)) =
+                self.window_pos_to_pdf_coords(page_index, event.position)
+            {
+                self.selection_end = Some(SelectionPoint {
+                    page_index,
+                    pdf_x,
+                    pdf_y,
+                });
+            }
+            self.is_selecting = false;
+            self.extract_selected_text(window, cx);
+        }
+    }
+
+    fn on_right_click(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = event.position;
+        let has_selection = !self.selected_text.is_empty();
+
+        let selected_text = self.selected_text.clone();
+        let entity = cx.entity();
+        let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
+            menu.when(has_selection, |menu| {
+                menu.entry("Copy", Some(Box::new(CopyFromPdf)), {
+                    let selected_text = selected_text.clone();
+                    move |_window, cx| {
+                        if !selected_text.is_empty() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                selected_text.clone(),
+                            ));
+                        }
+                    }
+                })
+            })
+            .when(!has_selection, |menu| {
+                menu.entry("Select All Text on Page", None, {
+                    let entity = entity.clone();
+                    move |_window, cx| {
+                        entity.update(cx, |this, cx| {
+                            this.select_all_on_current_page(cx);
+                        });
+                    }
+                })
+            })
+        });
+
+        window.focus(&context_menu.focus_handle(cx), cx);
+        let subscription = cx.subscribe(&context_menu, |this, _, _: &DismissEvent, cx| {
+            this.context_menu.take();
+            cx.notify();
+        });
+        self.context_menu = Some((context_menu, position, subscription));
+        cx.notify();
+    }
+
+    fn select_all_on_current_page(&mut self, cx: &mut Context<Self>) {
+        let scroll_top = self.list_state.logical_scroll_top();
+        let page_index = scroll_top.item_ix;
+        if let Some(page_data) = self.page_search_data.get(page_index) {
+            let bounds = &page_data.page_bounds;
+            self.selection_start = Some(SelectionPoint {
+                page_index,
+                pdf_x: bounds.x0,
+                pdf_y: bounds.y0,
+            });
+            self.selection_end = Some(SelectionPoint {
+                page_index,
+                pdf_x: bounds.x1,
+                pdf_y: bounds.y1,
+            });
+            self.is_selecting = false;
+            self.extract_selected_text_sync();
+            cx.notify();
+        }
+    }
+
+    fn update_selection_preview(&mut self) {
+        let (start, end) = match (&self.selection_start, &self.selection_end) {
+            (Some(start), Some(end)) => (start.clone(), end.clone()),
+            _ => return,
+        };
+
+        let (first_page, last_page) = if start.page_index <= end.page_index {
+            (start.page_index, end.page_index)
+        } else {
+            (end.page_index, start.page_index)
+        };
+
+        self.selection_rects.clear();
+
+        for page_idx in first_page..=last_page {
+            if let Some(page_data) = self.page_search_data.get(page_idx) {
+                let bounds = &page_data.page_bounds;
+                let selection_rect = if first_page == last_page {
+                    let x0 = start.pdf_x.min(end.pdf_x);
+                    let y0 = start.pdf_y.min(end.pdf_y);
+                    let x1 = start.pdf_x.max(end.pdf_x);
+                    let y1 = start.pdf_y.max(end.pdf_y);
+                    mupdf::Rect {
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                    }
+                } else if page_idx == first_page {
+                    let (sel_start, _sel_end) = if start.page_index <= end.page_index {
+                        (&start, &end)
+                    } else {
+                        (&end, &start)
+                    };
+                    mupdf::Rect {
+                        x0: bounds.x0,
+                        y0: sel_start.pdf_y,
+                        x1: bounds.x1,
+                        y1: bounds.y1,
+                    }
+                } else if page_idx == last_page {
+                    let (_sel_start, sel_end) = if start.page_index <= end.page_index {
+                        (&start, &end)
+                    } else {
+                        (&end, &start)
+                    };
+                    mupdf::Rect {
+                        x0: bounds.x0,
+                        y0: bounds.y0,
+                        x1: bounds.x1,
+                        y1: sel_end.pdf_y,
+                    }
+                } else {
+                    mupdf::Rect {
+                        x0: bounds.x0,
+                        y0: bounds.y0,
+                        x1: bounds.x1,
+                        y1: bounds.y1,
+                    }
+                };
+
+                self.selection_rects.push(SelectionRect {
+                    page_index: page_idx,
+                    rect: selection_rect,
+                });
+            }
+        }
+
+        self.rebuild_selection_highlighted_pages();
+    }
+
+    fn rebuild_selection_highlighted_pages(&mut self) {
+        self.selection_highlighted_pages = vec![None; self.page_count];
+
+        if self.selection_rects.is_empty() {
+            return;
+        }
+
+        for page_idx in 0..self.page_count {
+            let page_rects: Vec<&SelectionRect> = self
+                .selection_rects
+                .iter()
+                .filter(|r| r.page_index == page_idx)
+                .collect();
+
+            if page_rects.is_empty() {
+                continue;
+            }
+
+            let base_image = self
+                .highlighted_pages
+                .get(page_idx)
+                .cloned()
+                .flatten()
+                .or_else(|| {
+                    self.rendered_pages
+                        .get(page_idx)
+                        .and_then(|p| p.as_ref())
+                        .map(|p| p.image.clone())
+                });
+
+            let rendered_page = match self.rendered_pages.get(page_idx) {
+                Some(Some(page)) => page,
+                _ => continue,
+            };
+
+            let page_data = match self.page_search_data.get(page_idx) {
+                Some(data) => data,
+                None => continue,
+            };
+
+            if let Some(highlighted) = build_selection_highlighted_image(
+                base_image.as_ref().unwrap_or(&rendered_page.image),
+                rendered_page.width,
+                rendered_page.height,
+                page_data,
+                &page_rects,
+                self.zoom_level,
+            ) {
+                self.selection_highlighted_pages[page_idx] = Some(highlighted);
+            }
+        }
+    }
+
+    fn extract_selected_text(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (start, end) = match (&self.selection_start, &self.selection_end) {
+            (Some(start), Some(end)) => (start.clone(), end.clone()),
+            _ => return,
+        };
+
+        // Skip if selection is too small (just a click)
+        if start.page_index == end.page_index
+            && (start.pdf_x - end.pdf_x).abs() < 1.0
+            && (start.pdf_y - end.pdf_y).abs() < 1.0
+        {
+            self.clear_selection();
+            self.selection_highlighted_pages = vec![None; self.page_count];
+            cx.notify();
+            return;
+        }
+
+        let path = self.pdf_path.clone();
+        let page_count = self.page_count;
+
+        self._selection_task = cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    extract_text_in_selection(&path, &start, &end)
+                })
+                .await;
+
+            this.update_in(cx, |view, _window, cx| {
+                match result {
+                    Ok((text, rects)) => {
+                        view.selected_text = text;
+                        view.selection_rects = rects;
+                        view.rebuild_selection_highlighted_pages();
+                    }
+                    Err(error) => {
+                        log::error!("Failed to extract selected text: {:?}", error);
+                        view.selected_text.clear();
+                        view.selection_rects.clear();
+                        view.selection_highlighted_pages = vec![None; page_count];
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    fn extract_selected_text_sync(&mut self) {
+        let (start, end) = match (&self.selection_start, &self.selection_end) {
+            (Some(start), Some(end)) => (start.clone(), end.clone()),
+            _ => return,
+        };
+
+        match extract_text_in_selection(&self.pdf_path, &start, &end) {
+            Ok((text, rects)) => {
+                self.selected_text = text;
+                self.selection_rects = rects;
+                self.rebuild_selection_highlighted_pages();
+            }
+            Err(error) => {
+                log::error!("Failed to extract selected text: {:?}", error);
+            }
+        }
+    }
+
+    fn copy_selected_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.selected_text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(self.selected_text.clone()));
+        }
+    }
+
+    fn copy_from_pdf(&mut self, _: &CopyFromPdf, window: &mut Window, cx: &mut Context<Self>) {
+        self.copy_selected_text(window, cx);
     }
 
     fn zoom_in(&mut self, _: &ZoomIn, window: &mut Window, cx: &mut Context<Self>) {
@@ -850,11 +1291,232 @@ fn build_highlighted_image(
     )])))
 }
 
+fn extract_text_in_selection(
+    path: &Path,
+    start: &SelectionPoint,
+    end: &SelectionPoint,
+) -> Result<(String, Vec<SelectionRect>)> {
+    let path_str = path
+        .to_str()
+        .context("PDF path contains non-UTF-8 characters")?;
+    let document =
+        mupdf::Document::open(path_str).context("Failed to open PDF document for text extraction")?;
+
+    let page_count = document
+        .page_count()
+        .context("Failed to get page count")?;
+
+    if page_count == 0 {
+        return Ok((String::new(), Vec::new()));
+    }
+
+    let (first, last) = if start.page_index <= end.page_index {
+        (start, end)
+    } else {
+        (end, start)
+    };
+
+    let max_page = (page_count as usize).saturating_sub(1);
+    let first_page = first.page_index.min(max_page);
+    let last_page = last.page_index.min(max_page);
+
+    let mut collected_text = String::new();
+    let mut selection_rects = Vec::new();
+
+    for page_idx in first_page..=last_page {
+        let page = document
+            .load_page(page_idx as i32)
+            .with_context(|| format!("Failed to load page {} for text extraction", page_idx))?;
+
+        let text_page = page
+            .to_text_page(mupdf::TextPageFlags::empty())
+            .with_context(|| format!("Failed to create text page for page {}", page_idx))?;
+
+        let selection_y_start = if page_idx == first_page {
+            first.pdf_y
+        } else {
+            f32::MIN
+        };
+        let selection_y_end = if page_idx == last_page {
+            last.pdf_y
+        } else {
+            f32::MAX
+        };
+
+        let (sel_x_start, sel_x_end) = if first_page == last_page {
+            (first.pdf_x.min(last.pdf_x), first.pdf_x.max(last.pdf_x))
+        } else if page_idx == first_page {
+            (first.pdf_x, f32::MAX)
+        } else if page_idx == last_page {
+            (f32::MIN, last.pdf_x)
+        } else {
+            (f32::MIN, f32::MAX)
+        };
+
+        let mut page_text = String::new();
+
+        for block in text_page.blocks() {
+            let block_bounds = block.bounds();
+
+            if block_bounds.y1 < selection_y_start || block_bounds.y0 > selection_y_end {
+                continue;
+            }
+
+            for line in block.lines() {
+                let line_bounds = line.bounds();
+
+                if line_bounds.y1 < selection_y_start || line_bounds.y0 > selection_y_end {
+                    continue;
+                }
+
+                let mut line_text = String::new();
+                let mut line_has_selected_chars = false;
+                let mut line_rect: Option<mupdf::Rect> = None;
+
+                for character in line.chars() {
+                    let char_value = match character.char() {
+                        Some(c) => c,
+                        None => continue,
+                    };
+
+                    let char_origin = character.origin();
+                    let char_quad = character.quad();
+                    let char_rect: mupdf::Rect = char_quad.into();
+
+                    let char_in_y_range =
+                        char_rect.y1 >= selection_y_start && char_rect.y0 <= selection_y_end;
+
+                    let char_in_x_range = if first_page == last_page {
+                        char_rect.x1 >= sel_x_start && char_rect.x0 <= sel_x_end
+                    } else if page_idx == first_page {
+                        // On the first page of a multi-page selection, select
+                        // from the start position to the end of each line
+                        char_rect.y0 > first.pdf_y
+                            || (char_rect.y1 >= first.pdf_y && char_origin.x >= sel_x_start)
+                    } else if page_idx == last_page {
+                        // On the last page, select from the start of each line
+                        // to the end position
+                        char_rect.y1 < last.pdf_y
+                            || (char_rect.y0 <= last.pdf_y && char_origin.x <= sel_x_end)
+                    } else {
+                        true
+                    };
+
+                    if char_in_y_range && char_in_x_range {
+                        line_text.push(char_value);
+                        line_has_selected_chars = true;
+                        match &mut line_rect {
+                            Some(rect) => {
+                                rect.x0 = rect.x0.min(char_rect.x0);
+                                rect.y0 = rect.y0.min(char_rect.y0);
+                                rect.x1 = rect.x1.max(char_rect.x1);
+                                rect.y1 = rect.y1.max(char_rect.y1);
+                            }
+                            None => {
+                                line_rect = Some(char_rect);
+                            }
+                        }
+                    }
+                }
+
+                if line_has_selected_chars {
+                    if !page_text.is_empty() && !page_text.ends_with('\n') {
+                        page_text.push('\n');
+                    }
+                    page_text.push_str(&line_text);
+                    if let Some(rect) = line_rect {
+                        selection_rects.push(SelectionRect {
+                            page_index: page_idx,
+                            rect,
+                        });
+                    }
+                }
+            }
+        }
+
+        if !page_text.is_empty() {
+            if !collected_text.is_empty() {
+                collected_text.push('\n');
+            }
+            collected_text.push_str(&page_text);
+        }
+    }
+
+    Ok((collected_text, selection_rects))
+}
+
+fn build_selection_highlighted_image(
+    source_image: &RenderImage,
+    width: u32,
+    height: u32,
+    page_data: &PageSearchData,
+    selection_rects: &[&SelectionRect],
+    zoom_level: f32,
+) -> Option<Arc<RenderImage>> {
+    if selection_rects.is_empty() {
+        return None;
+    }
+
+    let source_bytes = source_image.as_bytes(0)?;
+    let mut image_data = source_bytes.to_vec();
+
+    let page_bounds = &page_data.page_bounds;
+    if page_bounds.x1 <= page_bounds.x0 || page_bounds.y1 <= page_bounds.y0 {
+        return None;
+    }
+
+    let scale = (DEFAULT_DPI * zoom_level) / 72.0;
+
+    // BGRA blue highlight for selection
+    let (highlight_b, highlight_g, highlight_r, highlight_a) = (200u8, 120u8, 60u8, 80u8);
+
+    for selection_rect in selection_rects {
+        let rect = &selection_rect.rect;
+
+        let px_x0 = ((rect.x0 - page_bounds.x0) * scale).round() as i32;
+        let px_y0 = ((rect.y0 - page_bounds.y0) * scale).round() as i32;
+        let px_x1 = ((rect.x1 - page_bounds.x0) * scale).round() as i32;
+        let px_y1 = ((rect.y1 - page_bounds.y0) * scale).round() as i32;
+
+        let px_x0 = px_x0.max(0) as u32;
+        let px_y0 = px_y0.max(0) as u32;
+        let px_x1 = (px_x1.max(0) as u32).min(width);
+        let px_y1 = (px_y1.max(0) as u32).min(height);
+
+        for y in px_y0..px_y1 {
+            for x in px_x0..px_x1 {
+                let pixel_offset = ((y * width + x) * 4) as usize;
+                if pixel_offset + 3 < image_data.len() {
+                    let alpha = highlight_a as f32 / 255.0;
+                    let inv_alpha = 1.0 - alpha;
+
+                    let existing_b = image_data[pixel_offset] as f32;
+                    let existing_g = image_data[pixel_offset + 1] as f32;
+                    let existing_r = image_data[pixel_offset + 2] as f32;
+
+                    image_data[pixel_offset] =
+                        (existing_b * inv_alpha + highlight_b as f32 * alpha) as u8;
+                    image_data[pixel_offset + 1] =
+                        (existing_g * inv_alpha + highlight_g as f32 * alpha) as u8;
+                    image_data[pixel_offset + 2] =
+                        (existing_r * inv_alpha + highlight_r as f32 * alpha) as u8;
+                }
+            }
+        }
+    }
+
+    let highlighted = RgbaImage::from_raw(width, height, image_data)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(
+        highlighted,
+    )])))
+}
+
 impl Render for PdfViewerView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page_label = self.current_page_label();
         let zoom_pct = (self.zoom_level * 100.0) as u32;
         let zoom_label = format!("{}%", zoom_pct);
+        let page_image_bounds = self.page_image_bounds.clone();
 
         v_flex()
             .id("PdfViewer")
@@ -874,6 +1536,20 @@ impl Render for PdfViewerView {
             .on_action(cx.listener(Self::find_next_in_pdf))
             .on_action(cx.listener(Self::find_previous_in_pdf))
             .on_action(cx.listener(Self::toggle_case_sensitive))
+            .on_action(cx.listener(Self::copy_from_pdf))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(Self::handle_mouse_down),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(Self::handle_mouse_down),
+            )
+            .on_mouse_move(cx.listener(Self::handle_mouse_move))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(Self::handle_mouse_up),
+            )
             .child(
                 h_flex()
                     .px_2()
@@ -914,29 +1590,54 @@ impl Render for PdfViewerView {
                         div().flex_grow().child(
                             list(
                                 self.list_state.clone(),
-                                cx.processor(|this, page_idx, _window, _cx| {
-                                    let page_image =
-                                        this.highlighted_pages.get(page_idx).cloned().flatten().or_else(
-                                            || {
-                                                this.rendered_pages
-                                                    .get(page_idx)
-                                                    .and_then(|p| p.as_ref())
-                                                    .map(|p| p.image.clone())
-                                            },
-                                        );
+                                cx.processor(move |this, page_idx, _window, _cx| {
+                                    let page_image = this
+                                        .selection_highlighted_pages
+                                        .get(page_idx)
+                                        .cloned()
+                                        .flatten()
+                                        .or_else(|| {
+                                            this.highlighted_pages
+                                                .get(page_idx)
+                                                .cloned()
+                                                .flatten()
+                                        })
+                                        .or_else(|| {
+                                            this.rendered_pages
+                                                .get(page_idx)
+                                                .and_then(|p| p.as_ref())
+                                                .map(|p| p.image.clone())
+                                        });
 
                                     if let Some(image) = page_image {
+                                        let bounds_tracker = page_image_bounds.clone();
                                         div()
                                             .flex()
                                             .justify_center()
                                             .py_1()
                                             .child(
-                                                img(image).max_w_full().id(
-                                                    SharedString::from(format!(
-                                                        "pdf-page-{}",
-                                                        page_idx
-                                                    )),
-                                                ),
+                                                div()
+                                                    .relative()
+                                                    .child(
+                                                        img(image).max_w_full().id(
+                                                            SharedString::from(format!(
+                                                                "pdf-page-{}",
+                                                                page_idx
+                                                            )),
+                                                        ),
+                                                    )
+                                                    .child(
+                                                        canvas(
+                                                            move |bounds, _window, _cx| {
+                                                                bounds_tracker
+                                                                    .borrow_mut()
+                                                                    .insert(page_idx, bounds);
+                                                            },
+                                                            |_bounds, _state, _window, _cx| {},
+                                                        )
+                                                        .size_full()
+                                                        .absolute(),
+                                                    ),
                                             )
                                             .into_any()
                                     } else {
@@ -946,8 +1647,7 @@ impl Render for PdfViewerView {
                                             .justify_center()
                                             .items_center()
                                             .child(
-                                                Label::new("Loading...")
-                                                    .color(Color::Muted),
+                                                Label::new("Loading...").color(Color::Muted),
                                             )
                                             .into_any()
                                     }
@@ -967,6 +1667,15 @@ impl Render for PdfViewerView {
                     )
                 }
             })
+            .children(self.context_menu.as_ref().map(|(menu, position, _)| {
+                deferred(
+                    anchored()
+                        .position(*position)
+                        .anchor(Corner::TopLeft)
+                        .child(menu.clone()),
+                )
+                .with_priority(3)
+            }))
     }
 }
 

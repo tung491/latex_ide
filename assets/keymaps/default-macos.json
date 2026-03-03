@@ -1489,6 +1489,20 @@
     },
   },
   {
+    "context": "PdfViewer",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-c": "pdf_viewer::CopyFromPdf",
+      "cmd-=": "pdf_viewer::ZoomIn",
+      "cmd-+": "pdf_viewer::ZoomIn",
+      "cmd--": "pdf_viewer::ZoomOut",
+      "cmd-f": "pdf_viewer::SearchInPdf",
+      "escape": "pdf_viewer::DismissSearch",
+      "enter": "pdf_viewer::FindNextInPdf",
+      "shift-enter": "pdf_viewer::FindPreviousInPdf",
+    },
+  },
+  {
     "context": "RunModal",
     "bindings": {
       "cmd-1": "new_process_modal::ActivateTaskTab",

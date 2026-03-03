@@ -32,6 +32,8 @@ actions!(
         ToggleCaseSensitiveInPdf,
         /// Dismiss the PDF search bar.
         DismissSearch,
+        /// Copy selected text from the PDF viewer.
+        CopyFromPdf,
     ]
 );
 

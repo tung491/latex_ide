@@ -1418,6 +1418,19 @@
     },
   },
   {
+    "context": "PdfViewer",
+    "bindings": {
+      "ctrl-c": "pdf_viewer::CopyFromPdf",
+      "ctrl-=": "pdf_viewer::ZoomIn",
+      "ctrl-+": "pdf_viewer::ZoomIn",
+      "ctrl--": "pdf_viewer::ZoomOut",
+      "ctrl-f": "pdf_viewer::SearchInPdf",
+      "escape": "pdf_viewer::DismissSearch",
+      "enter": "pdf_viewer::FindNextInPdf",
+      "shift-enter": "pdf_viewer::FindPreviousInPdf",
+    },
+  },
+  {
     "context": "RunModal",
     "bindings": {
       "alt-1": "new_process_modal::ActivateTaskTab",
