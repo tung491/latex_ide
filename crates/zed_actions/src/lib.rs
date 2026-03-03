@@ -778,6 +778,16 @@ pub mod preview {
                 ToggleAutoFix,
                 /// Opens the citation picker to insert a BibTeX citation key.
                 InsertCitation,
+                /// Toggles the built-in reference manager panel.
+                ToggleReferenceManager,
+                /// Adds a bibliography entry by DOI lookup.
+                AddReferenceByDoi,
+                /// Adds a bibliography entry by arXiv ID lookup.
+                AddReferenceByArxiv,
+                /// Opens a search dialog to find references via Semantic Scholar.
+                SearchReferences,
+                /// Deletes the selected bibliography entry.
+                DeleteReference,
             ]
         );
     }

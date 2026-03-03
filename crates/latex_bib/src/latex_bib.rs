@@ -1,18 +1,28 @@
 mod bib_index;
 mod bib_parser;
 mod citation_picker;
+mod reference_manager;
 
 use bib_index::BibIndex;
 use citation_picker::{CitationPicker, CitationPickerDelegate};
 use editor::Editor;
 use gpui::{App, AppContext as _};
+use reference_manager::ReferenceManagerPanel;
 use workspace::Workspace;
 
 pub fn init(cx: &mut App) {
     cx.observe_new(
-        |workspace: &mut Workspace, _window, cx| {
+        |workspace: &mut Workspace, window, cx| {
+            let Some(window) = window else {
+                return;
+            };
+
             let project = workspace.project().clone();
             let bib_index = cx.new(|cx| BibIndex::new(project, cx));
+
+            let reference_panel =
+                cx.new(|cx| ReferenceManagerPanel::new(bib_index.clone(), cx));
+            workspace.add_panel(reference_panel, window, cx);
 
             workspace.register_action({
                 let bib_index = bib_index.clone();

@@ -114,4 +114,29 @@ impl BibIndex {
     pub fn entry_count(&self) -> usize {
         self.entries.len()
     }
+
+    pub fn has_citation_key(&self, key: &str) -> bool {
+        self.entries.iter().any(|e| e.citation_key == key)
+    }
+
+    pub fn has_doi(&self, doi: &str) -> bool {
+        let doi_lower = doi.to_lowercase();
+        self.entries.iter().any(|e| {
+            e.fields
+                .get("doi")
+                .is_some_and(|d| d.to_lowercase() == doi_lower)
+        })
+    }
+
+    pub fn first_bib_file_path(&self) -> Option<PathBuf> {
+        self.file_entries.keys().next().cloned()
+    }
+
+    pub fn bib_file_paths(&self) -> Vec<PathBuf> {
+        self.file_entries.keys().cloned().collect()
+    }
+
+    pub fn project(&self) -> &Entity<Project> {
+        &self.project
+    }
 }

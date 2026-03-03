@@ -24,6 +24,19 @@ impl BibEntry {
         self.fields.get("journal").map(|s| s.as_str())
     }
 
+    pub fn doi(&self) -> Option<&str> {
+        self.fields.get("doi").map(|s| s.as_str())
+    }
+
+    pub fn to_bibtex(&self) -> String {
+        let mut result = format!("@{}{{{},\n", self.entry_type, self.citation_key);
+        for (key, value) in &self.fields {
+            result.push_str(&format!("  {} = {{{}}},\n", key, value));
+        }
+        result.push('}');
+        result
+    }
+
     pub fn display_summary(&self) -> String {
         let mut parts = Vec::new();
         if let Some(author) = self.author() {
