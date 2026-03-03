@@ -24,7 +24,7 @@ use workspace::Workspace;
 use crate::{
     CopyFromPdf, DismissSearch, FindNextInPdf, FindPreviousInPdf, FitToPage, FitToWidth, GoToPage,
     NextPage, OpenPdfViewer, OpenPdfViewerToTheSide, PreviousPage, SearchInPdf,
-    SyncTexForwardSearch, ToggleCaseSensitiveInPdf, ZoomIn, ZoomOut,
+    SyncTexForwardSearch, SyncTexInverseSearch, ToggleCaseSensitiveInPdf, ZoomIn, ZoomOut,
 };
 
 const MIN_ZOOM: f32 = 0.25;
@@ -75,6 +75,13 @@ struct SyncTexHighlight {
     page_index: usize,
     rect: mupdf::Rect,
     highlighted_page: Option<Arc<RenderImage>>,
+}
+
+#[derive(Clone, Debug)]
+struct SyncTexInverseResult {
+    input: PathBuf,
+    line: u32,
+    column: u32,
 }
 
 pub struct PdfViewerView {
@@ -477,6 +484,16 @@ impl PdfViewerView {
             None => return,
         };
 
+        // Cmd+Click (macOS) / Ctrl+Click (linux/windows) or double-click triggers inverse search
+        if event.modifiers.platform || event.click_count >= 2 {
+            if let Some((pdf_x, pdf_y)) =
+                self.window_pos_to_pdf_coords(page_index, event.position)
+            {
+                self.perform_inverse_search(page_index, pdf_x, pdf_y, window, cx);
+                return;
+            }
+        }
+
         if let Some((pdf_x, pdf_y)) = self.window_pos_to_pdf_coords(page_index, event.position) {
             self.selection_start = Some(SelectionPoint {
                 page_index,
@@ -817,6 +834,56 @@ impl PdfViewerView {
 
     fn copy_from_pdf(&mut self, _: &CopyFromPdf, window: &mut Window, cx: &mut Context<Self>) {
         self.copy_selected_text(window, cx);
+    }
+
+    fn synctex_inverse_search(
+        &mut self,
+        _: &SyncTexInverseSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scroll_top = self.list_state.logical_scroll_top();
+        let page_index = scroll_top.item_ix;
+
+        if let Some(page_data) = self.page_search_data.get(page_index) {
+            let bounds = &page_data.page_bounds;
+            let center_x = (bounds.x0 + bounds.x1) / 2.0;
+            let center_y = (bounds.y0 + bounds.y1) / 2.0;
+            self.perform_inverse_search(page_index, center_x, center_y, window, cx);
+        }
+    }
+
+    fn perform_inverse_search(
+        &mut self,
+        page_index: usize,
+        pdf_x: f32,
+        pdf_y: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pdf_path = self.pdf_path.clone();
+        let page_number = page_index + 1;
+
+        cx.spawn_in(window, async move |_this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    run_synctex_inverse(page_number, pdf_x, pdf_y, &pdf_path)
+                })
+                .await;
+
+            match result {
+                Ok(Some(inverse_result)) => {
+                    open_tex_at_location(inverse_result, cx).await;
+                }
+                Ok(None) => {
+                    log::info!("SyncTeX inverse search returned no results");
+                }
+                Err(error) => {
+                    log::error!("SyncTeX inverse search failed: {:?}", error);
+                }
+            }
+        })
+        .detach();
     }
 
     fn zoom_in(&mut self, _: &ZoomIn, window: &mut Window, cx: &mut Context<Self>) {
@@ -1880,6 +1947,169 @@ fn parse_synctex_output(output: &str) -> Result<Option<SyncTexResult>> {
     }
 }
 
+fn run_synctex_inverse(
+    page: usize,
+    x: f32,
+    y: f32,
+    pdf_path: &Path,
+) -> Result<Option<SyncTexInverseResult>> {
+    let pdf_path_str = pdf_path
+        .to_str()
+        .context("PDF path contains non-UTF-8 characters")?;
+
+    let output_spec = format!("{}:{}:{}:{}", page, x, y, pdf_path_str);
+
+    let output = Command::new("synctex")
+        .args(["edit", "-o", &output_spec])
+        .output();
+
+    let output = match output {
+        Ok(output) => output,
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                log::warn!(
+                    "synctex command not found; install a TeX distribution to enable inverse search"
+                );
+                return Ok(None);
+            }
+            return Err(error).context("Failed to run synctex command");
+        }
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_synctex_inverse_output(&stdout, pdf_path)
+}
+
+fn parse_synctex_inverse_output(
+    output: &str,
+    pdf_path: &Path,
+) -> Result<Option<SyncTexInverseResult>> {
+    let mut input: Option<String> = None;
+    let mut line: Option<u32> = None;
+    let mut column: Option<u32> = None;
+
+    for text_line in output.lines() {
+        let text_line = text_line.trim();
+        if let Some(value) = text_line.strip_prefix("Input:") {
+            input = Some(value.trim().to_string());
+        } else if let Some(value) = text_line.strip_prefix("Line:") {
+            line = value.trim().parse::<u32>().ok();
+        } else if let Some(value) = text_line.strip_prefix("Column:") {
+            column = value.trim().parse::<u32>().ok();
+        }
+    }
+
+    match (input, line) {
+        (Some(input_path), Some(line)) => {
+            let resolved_path = if Path::new(&input_path).is_absolute() {
+                PathBuf::from(&input_path)
+            } else if let Some(pdf_dir) = pdf_path.parent() {
+                pdf_dir.join(&input_path)
+            } else {
+                PathBuf::from(&input_path)
+            };
+
+            Ok(Some(SyncTexInverseResult {
+                input: resolved_path,
+                line,
+                column: column.unwrap_or(0),
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+struct SyncTexGutterHighlight;
+
+async fn open_tex_at_location(
+    inverse_result: SyncTexInverseResult,
+    cx: &mut gpui::AsyncWindowContext,
+) {
+    let tex_path = inverse_result.input.clone();
+    let line = inverse_result.line;
+    let column = inverse_result.column;
+
+    let open_task = cx
+        .update(|window, cx| {
+            let workspace = window.root::<Workspace>()??;
+            Some(workspace.update(cx, |workspace, cx| {
+                workspace.open_abs_path(
+                    tex_path,
+                    workspace::OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            }))
+        })
+        .ok()
+        .flatten();
+
+    let Some(open_task) = open_task else {
+        log::warn!("Could not find workspace for inverse search");
+        return;
+    };
+
+    let item = match open_task.await {
+        Ok(item) => item,
+        Err(error) => {
+            log::error!("Failed to open .tex file for inverse search: {:?}", error);
+            return;
+        }
+    };
+
+    let Some(editor) = item.downcast::<Editor>() else {
+        log::warn!("Opened item is not an editor");
+        return;
+    };
+
+    editor
+        .update_in(cx, |editor, window, cx| {
+            let row = line.saturating_sub(1);
+            let point = text::Point::new(row, column);
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let anchor = snapshot.anchor_before(point);
+
+            editor.change_selections(
+                editor::SelectionEffects::default(),
+                window,
+                cx,
+                |selections| {
+                    selections.select_ranges(vec![anchor..anchor]);
+                },
+            );
+
+            let start_anchor = snapshot.anchor_before(text::Point::new(row, 0));
+            let end_anchor = snapshot.anchor_before(text::Point::new(row + 1, 0));
+
+            editor.highlight_rows::<SyncTexGutterHighlight>(
+                start_anchor..end_anchor,
+                gpui::hsla(0.15, 0.8, 0.5, 0.3),
+                editor::RowHighlightOptions {
+                    autoscroll: false,
+                    include_gutter: true,
+                },
+                cx,
+            );
+
+            editor.request_autoscroll(
+                editor::scroll::Autoscroll::center().for_anchor(anchor),
+                cx,
+            );
+        })
+        .ok();
+
+    cx.background_executor()
+        .timer(Duration::from_secs(3))
+        .await;
+
+    editor
+        .update_in(cx, |editor, _window, cx| {
+            editor.clear_row_highlights::<SyncTexGutterHighlight>();
+            cx.notify();
+        })
+        .ok();
+}
+
 impl Render for PdfViewerView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page_label = self.current_page_label();
@@ -1906,6 +2136,7 @@ impl Render for PdfViewerView {
             .on_action(cx.listener(Self::find_previous_in_pdf))
             .on_action(cx.listener(Self::toggle_case_sensitive))
             .on_action(cx.listener(Self::copy_from_pdf))
+            .on_action(cx.listener(Self::synctex_inverse_search))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(Self::handle_mouse_down),

@@ -3,7 +3,9 @@ use workspace::Workspace;
 
 pub mod pdf_viewer_view;
 
-pub use zed_actions::preview::pdf::{OpenPdfViewer, OpenPdfViewerToTheSide, SyncTexForwardSearch};
+pub use zed_actions::preview::pdf::{
+    OpenPdfViewer, OpenPdfViewerToTheSide, SyncTexForwardSearch, SyncTexInverseSearch,
+};
 
 actions!(
     pdf_viewer,

@@ -1421,6 +1421,7 @@
       "escape": "pdf_viewer::DismissSearch",
       "enter": "pdf_viewer::FindNextInPdf",
       "shift-enter": "pdf_viewer::FindPreviousInPdf",
+      "ctrl-shift-j": "pdf::SyncTexInverseSearch"
     },
   },
   {

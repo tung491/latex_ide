@@ -1500,6 +1500,7 @@
       "escape": "pdf_viewer::DismissSearch",
       "enter": "pdf_viewer::FindNextInPdf",
       "shift-enter": "pdf_viewer::FindPreviousInPdf",
+      "cmd-shift-j": "pdf::SyncTexInverseSearch"
     },
   },
   {
