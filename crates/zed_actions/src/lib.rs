@@ -746,6 +746,8 @@ pub mod preview {
                 OpenPdfViewer,
                 /// Opens a PDF viewer in a split pane.
                 OpenPdfViewerToTheSide,
+                /// Toggles the PDF viewer visibility. Opens the PDF in a right split if closed, closes it if open.
+                TogglePdfViewer,
                 /// Jumps from the current cursor position in a .tex file to the corresponding location in the PDF.
                 SyncTexForwardSearch,
                 /// Jumps from the clicked position in the PDF to the corresponding source line in the .tex file.

@@ -19,7 +19,9 @@ impl DiagnosticsPanel {
 
         let subscription = cx.subscribe(&compiler, |_this, _, event: &CompilerEvent, cx| {
             match event {
-                CompilerEvent::DiagnosticsUpdated | CompilerEvent::StateChanged(_) => {
+                CompilerEvent::DiagnosticsUpdated
+                | CompilerEvent::StateChanged(_)
+                | CompilerEvent::CompilationSucceeded { .. } => {
                     cx.notify();
                 }
             }

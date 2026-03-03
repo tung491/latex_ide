@@ -9981,6 +9981,7 @@ dependencies = [
  "gpui",
  "language",
  "log",
+ "pdf_viewer",
  "project",
  "regex",
  "serde",

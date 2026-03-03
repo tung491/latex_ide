@@ -24,7 +24,8 @@ use workspace::Workspace;
 use crate::{
     CopyFromPdf, DismissSearch, FindNextInPdf, FindPreviousInPdf, FitToPage, FitToWidth, GoToPage,
     NextPage, OpenPdfViewer, OpenPdfViewerToTheSide, PreviousPage, SearchInPdf,
-    SyncTexForwardSearch, SyncTexInverseSearch, ToggleCaseSensitiveInPdf, ZoomIn, ZoomOut,
+    SyncTexForwardSearch, SyncTexInverseSearch, ToggleCaseSensitiveInPdf, TogglePdfViewer, ZoomIn,
+    ZoomOut,
 };
 
 const MIN_ZOOM: f32 = 0.25;
@@ -1140,6 +1141,35 @@ impl PdfViewerView {
             )
     }
 
+    pub fn toggle(
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let existing_viewer: Option<Entity<PdfViewerView>> = workspace
+            .items_of_type::<PdfViewerView>(cx)
+            .next();
+
+        if let Some(viewer) = existing_viewer {
+            let item_id = viewer.entity_id();
+            if let Some(pane) = workspace.pane_for_item_id(item_id) {
+                pane.update(cx, |pane, cx| {
+                    pane.close_item_by_id(
+                        item_id,
+                        workspace::pane::SaveIntent::Skip,
+                        window,
+                        cx,
+                    )
+                    .detach_and_log_err(cx);
+                });
+            }
+        } else if let Some(path) = find_pdf_for_active_tex(workspace, cx)
+            .or_else(|| find_any_pdf_in_project(workspace, cx))
+        {
+            Self::open_pdf_to_the_side(workspace, path, window, cx);
+        }
+    }
+
     pub fn open_pdf(
         workspace: &mut Workspace,
         path: PathBuf,
@@ -1192,6 +1222,12 @@ impl PdfViewerView {
                 if let Some(path) = find_pdf_for_active_tex(workspace, cx) {
                     Self::open_pdf_to_the_side(workspace, path, window, cx);
                 }
+            },
+        );
+
+        workspace.register_action(
+            move |workspace, _: &TogglePdfViewer, window, cx| {
+                Self::toggle(workspace, window, cx);
             },
         );
 
@@ -1322,6 +1358,25 @@ fn find_pdf_for_active_tex(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+fn find_any_pdf_in_project(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
+    for worktree in workspace.project().read(cx).worktrees(cx) {
+        let worktree_read = worktree.read(cx);
+        let abs_path = worktree_read.abs_path();
+
+        for entry in worktree_read.files(false, 0) {
+            let path = &entry.path;
+            if path.extension().is_some_and(|ext| ext == "tex") {
+                let full_path = abs_path.join(path.as_std_path());
+                let pdf_path = full_path.with_extension("pdf");
+                if pdf_path.exists() {
+                    return Some(pdf_path);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn find_pdf_for_synctex(

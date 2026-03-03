@@ -1,12 +1,13 @@
 mod compile_log_panel;
-mod compiler;
+pub mod compiler;
 mod diagnostics_panel;
 mod status_indicator;
 
 use compile_log_panel::CompileLogPanel;
-use compiler::LatexCompiler;
+use compiler::{CompilerEvent, LatexCompiler};
 use diagnostics_panel::DiagnosticsPanel;
 use gpui::{App, AppContext as _, Context};
+use pdf_viewer::pdf_viewer_view::PdfViewerView;
 use status_indicator::LatexStatusIndicator;
 use workspace::Workspace;
 
@@ -35,6 +36,32 @@ pub fn init(cx: &mut App) {
 
             let diagnostics_panel = cx.new(|cx| DiagnosticsPanel::new(compiler.clone(), cx));
             workspace.add_panel(diagnostics_panel, window, cx);
+
+            cx.subscribe_in(
+                &compiler,
+                window,
+                |workspace, _compiler, event: &CompilerEvent, window, cx| {
+                    let CompilerEvent::CompilationSucceeded { pdf_path } = event else {
+                        return;
+                    };
+
+                    let already_open = workspace
+                        .items_of_type::<PdfViewerView>(cx)
+                        .any(|viewer| viewer.read(cx).pdf_path() == *pdf_path);
+
+                    if already_open {
+                        return;
+                    }
+
+                    PdfViewerView::open_pdf_to_the_side(
+                        workspace,
+                        pdf_path.clone(),
+                        window,
+                        cx,
+                    );
+                },
+            )
+            .detach();
 
             workspace
                 .register_action({

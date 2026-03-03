@@ -143,6 +143,7 @@ pub enum CompilationState {
 pub enum CompilerEvent {
     StateChanged(CompilationState),
     DiagnosticsUpdated,
+    CompilationSucceeded { pdf_path: PathBuf },
 }
 
 pub struct LatexCompiler {
@@ -319,6 +320,8 @@ impl LatexCompiler {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
 
+        let expected_pdf_path = main_tex_path.with_extension("pdf");
+
         self.set_state(CompilationState::Compiling, cx);
         self.compile_log = format!("Compiling {}...\n", file_name);
         self.success_reset_task = None;
@@ -343,6 +346,11 @@ impl LatexCompiler {
 
                         if exit_success {
                             this.set_state(CompilationState::Success, cx);
+                            if expected_pdf_path.exists() {
+                                cx.emit(CompilerEvent::CompilationSucceeded {
+                                    pdf_path: expected_pdf_path.clone(),
+                                });
+                            }
                             this.success_reset_task =
                                 Some(cx.spawn(async move |this, cx| {
                                     cx.background_executor()

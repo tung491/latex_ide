@@ -5,6 +5,7 @@ pub mod pdf_viewer_view;
 
 pub use zed_actions::preview::pdf::{
     OpenPdfViewer, OpenPdfViewerToTheSide, SyncTexForwardSearch, SyncTexInverseSearch,
+    TogglePdfViewer,
 };
 
 actions!(
