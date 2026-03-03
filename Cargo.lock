@@ -10014,6 +10014,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "latex_templates"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs 4.0.0",
+ "fuzzy",
+ "gpui",
+ "log",
+ "picker",
+ "serde",
+ "toml 0.8.23",
+ "ui",
+ "util",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -22581,6 +22599,7 @@ dependencies = [
  "latex_bib",
  "latex_compiler",
  "latex_completions",
+ "latex_templates",
  "line_ending_selector",
  "log",
  "markdown",

@@ -790,6 +790,8 @@ pub mod preview {
                 SearchReferences,
                 /// Deletes the selected bibliography entry.
                 DeleteReference,
+                /// Opens the template picker to create a new LaTeX project from a template.
+                NewLatexProject,
             ]
         );
     }
