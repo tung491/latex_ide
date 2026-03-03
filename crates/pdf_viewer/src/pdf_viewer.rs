@@ -22,6 +22,16 @@ actions!(
         NextPage,
         /// Go to the previous page.
         PreviousPage,
+        /// Open text search in PDF viewer.
+        SearchInPdf,
+        /// Find next match in PDF search.
+        FindNextInPdf,
+        /// Find previous match in PDF search.
+        FindPreviousInPdf,
+        /// Toggle case sensitivity for PDF search.
+        ToggleCaseSensitiveInPdf,
+        /// Dismiss the PDF search bar.
+        DismissSearch,
     ]
 );
 
