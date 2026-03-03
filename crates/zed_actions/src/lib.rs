@@ -749,6 +749,24 @@ pub mod preview {
             ]
         );
     }
+
+    pub mod latex {
+        use gpui::actions;
+
+        actions!(
+            latex,
+            [
+                /// Compiles the current LaTeX project.
+                CompileLatex,
+                /// Stops the current LaTeX compilation.
+                StopCompilation,
+                /// Shows the LaTeX compile output log.
+                ShowCompileLog,
+                /// Toggles automatic compilation on file save.
+                ToggleAutoCompile,
+            ]
+        );
+    }
 }
 
 pub mod notebook {
