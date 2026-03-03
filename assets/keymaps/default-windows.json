@@ -1424,6 +1424,12 @@
     },
   },
   {
+    "context": "Editor",
+    "bindings": {
+      "ctrl-shift-j": "pdf::SyncTexForwardSearch"
+    }
+  },
+  {
     "context": "RunModal",
     "bindings": {
       "alt-1": "new_process_modal::ActivateTaskTab",

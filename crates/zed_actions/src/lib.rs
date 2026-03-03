@@ -746,6 +746,8 @@ pub mod preview {
                 OpenPdfViewer,
                 /// Opens a PDF viewer in a split pane.
                 OpenPdfViewerToTheSide,
+                /// Jumps from the current cursor position in a .tex file to the corresponding location in the PDF.
+                SyncTexForwardSearch,
             ]
         );
     }

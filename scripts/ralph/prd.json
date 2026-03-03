@@ -15,7 +15,7 @@
         "Opens automatically when a .tex file is compiled",
         "PDF reloads automatically when the output file changes on disk"
       ],
-      "passes": false,
+      "passes": true,
       "priority": 1
     },
     {
@@ -29,7 +29,7 @@
         "Shows match count (e.g., '3 of 17')",
         "Search is case-insensitive by default with case-sensitive toggle"
       ],
-      "passes": false,
+      "passes": true,
       "priority": 2
     },
     {
@@ -43,7 +43,7 @@
         "Selection works across page boundaries",
         "Right-click context menu with Copy option"
       ],
-      "passes": false,
+      "passes": true,
       "priority": 3
     },
     {
@@ -57,7 +57,7 @@
         "Uses SyncTeX data from compilation output",
         "Highlight fades after 2 seconds"
       ],
-      "passes": false,
+      "passes": true,
       "priority": 4
     },
     {
@@ -86,7 +86,7 @@
         "Debounces rapid saves (waits 500ms after last save before compiling)",
         "Compilation output log accessible via a panel"
       ],
-      "passes": false,
+      "passes": true,
       "priority": 6
     },
     {
@@ -115,7 +115,7 @@
         "Supports override via .latexide.toml config: main = thesis.tex",
         "File tree shows LaTeX project structure with includes indented"
       ],
-      "passes": false,
+      "passes": true,
       "priority": 8
     },
     {

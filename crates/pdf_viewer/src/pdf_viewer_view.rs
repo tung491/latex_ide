@@ -1,12 +1,13 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use editor::{Editor, EditorElement, EditorEvent, EditorStyle};
+use editor::{Editor, EditorElement, EditorEvent, EditorStyle, ToPoint};
 use gpui::{
     anchored, canvas, deferred, img, list, App, Bounds, ClipboardItem, Context, Corner,
     DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ListAlignment,
@@ -23,7 +24,7 @@ use workspace::Workspace;
 use crate::{
     CopyFromPdf, DismissSearch, FindNextInPdf, FindPreviousInPdf, FitToPage, FitToWidth, GoToPage,
     NextPage, OpenPdfViewer, OpenPdfViewerToTheSide, PreviousPage, SearchInPdf,
-    ToggleCaseSensitiveInPdf, ZoomIn, ZoomOut,
+    SyncTexForwardSearch, ToggleCaseSensitiveInPdf, ZoomIn, ZoomOut,
 };
 
 const MIN_ZOOM: f32 = 0.25;
@@ -61,6 +62,21 @@ struct SelectionRect {
     rect: mupdf::Rect,
 }
 
+#[derive(Clone, Debug)]
+struct SyncTexResult {
+    page: usize,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+struct SyncTexHighlight {
+    page_index: usize,
+    rect: mupdf::Rect,
+    highlighted_page: Option<Arc<RenderImage>>,
+}
+
 pub struct PdfViewerView {
     focus_handle: FocusHandle,
     pdf_path: PathBuf,
@@ -94,6 +110,9 @@ pub struct PdfViewerView {
     page_image_bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     // Context menu state
     context_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
+    // SyncTeX forward search highlight state
+    synctex_highlight: Option<SyncTexHighlight>,
+    _synctex_fade_task: Task<()>,
 }
 
 impl PdfViewerView {
@@ -138,6 +157,8 @@ impl PdfViewerView {
             _selection_task: Task::ready(()),
             page_image_bounds: Rc::new(RefCell::new(HashMap::default())),
             context_menu: None,
+            synctex_highlight: None,
+            _synctex_fade_task: Task::ready(()),
         };
 
         this.load_pdf(window, cx);
@@ -178,6 +199,7 @@ impl PdfViewerView {
                     view.highlighted_pages = vec![None; view.page_count];
                     view.selection_highlighted_pages = vec![None; view.page_count];
                     view.clear_selection();
+                    view.synctex_highlight = None;
                     view.error_message = None;
                     let scroll_top = view.list_state.logical_scroll_top();
                     view.list_state.reset(view.page_count);
@@ -338,6 +360,72 @@ impl PdfViewerView {
         self.is_selecting = false;
         self.selected_text.clear();
         self.selection_rects.clear();
+    }
+
+    pub fn pdf_path(&self) -> &Path {
+        &self.pdf_path
+    }
+
+    pub fn scroll_to_synctex_result(
+        &mut self,
+        result: SyncTexResult,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let page_index = result.page.saturating_sub(1);
+        if page_index >= self.page_count {
+            return;
+        }
+
+        // Build a highlight rect from SyncTeX coordinates.
+        // SyncTeX gives (x, y) as the top-left of the reference point and (width, height)
+        // as the bounding box dimensions. The y coordinate in SyncTeX is from the top of the page.
+        let highlight_rect = mupdf::Rect {
+            x0: result.x,
+            y0: result.y - result.height,
+            x1: result.x + result.width.max(200.0),
+            y1: result.y,
+        };
+
+        // Build highlight image for this page
+        let highlighted_page = self
+            .rendered_pages
+            .get(page_index)
+            .and_then(|p| p.as_ref())
+            .and_then(|rendered_page| {
+                self.page_search_data
+                    .get(page_index)
+                    .and_then(|page_data| {
+                        build_synctex_highlighted_image(
+                            rendered_page,
+                            page_data,
+                            &highlight_rect,
+                            self.zoom_level,
+                        )
+                    })
+            });
+
+        self.synctex_highlight = Some(SyncTexHighlight {
+            page_index,
+            rect: highlight_rect,
+            highlighted_page,
+        });
+
+        // Scroll to the page
+        self.list_state.scroll_to_reveal_item(page_index);
+        cx.notify();
+
+        // Fade the highlight after 2 seconds
+        self._synctex_fade_task = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(2))
+                .await;
+            this.update_in(cx, |view, _window, cx| {
+                view.synctex_highlight = None;
+                cx.notify();
+            })
+            .ok();
+        });
     }
 
     fn window_pos_to_pdf_coords(
@@ -1039,6 +1127,109 @@ impl PdfViewerView {
                 }
             },
         );
+
+        workspace.register_action(
+            move |workspace, _: &SyncTexForwardSearch, window, cx| {
+                let Some(editor_entity) = workspace.active_item_as::<Editor>(cx) else {
+                    return;
+                };
+
+                let (line, column) = {
+                    let editor = editor_entity.read(cx);
+                    let snapshot = editor.buffer().read(cx).snapshot(cx);
+                    let head = editor.selections.newest_anchor().head();
+                    let point = head.to_point(&snapshot);
+                    (point.row + 1, point.column)
+                };
+
+                let Some(active_item) = workspace.active_item(cx) else {
+                    return;
+                };
+                let Some(project_path) = active_item.project_path(cx) else {
+                    return;
+                };
+                let path = project_path.path.as_ref();
+                let ext = path.extension();
+                if !ext.map_or(false, |e| e.eq_ignore_ascii_case("tex")) {
+                    return;
+                }
+
+                let Some(worktree) = workspace
+                    .project()
+                    .read(cx)
+                    .worktree_for_id(project_path.worktree_id, cx)
+                else {
+                    return;
+                };
+                let worktree_root = worktree.read(cx).abs_path().to_path_buf();
+                let tex_abs_path = worktree_root.join(path);
+
+                let Some(pdf_path) =
+                    find_pdf_for_synctex(workspace, &tex_abs_path, &worktree_root, cx)
+                else {
+                    log::info!("No PDF found for SyncTeX forward search");
+                    return;
+                };
+
+                let viewer = workspace
+                    .items_of_type::<PdfViewerView>(cx)
+                    .find(|v| v.read(cx).pdf_path() == pdf_path);
+
+                let viewer = match viewer {
+                    Some(v) => v,
+                    None => {
+                        let view =
+                            cx.new(|cx| PdfViewerView::new(pdf_path.clone(), window, cx));
+                        let pane = workspace
+                            .find_pane_in_direction(workspace::SplitDirection::Right, cx)
+                            .unwrap_or_else(|| {
+                                workspace.split_pane(
+                                    workspace.active_pane().clone(),
+                                    workspace::SplitDirection::Right,
+                                    window,
+                                    cx,
+                                )
+                            });
+                        pane.update(cx, |pane, cx| {
+                            pane.add_item(
+                                Box::new(view.clone()),
+                                false,
+                                false,
+                                None,
+                                window,
+                                cx,
+                            );
+                        });
+                        view
+                    }
+                };
+
+                cx.spawn_in(window, async move |_this, cx| {
+                    let result = cx
+                        .background_spawn(async move {
+                            run_synctex_forward(line, column, &tex_abs_path, &pdf_path)
+                        })
+                        .await;
+
+                    match result {
+                        Ok(Some(synctex_result)) => {
+                            viewer
+                                .update_in(cx, |view, window, cx| {
+                                    view.scroll_to_synctex_result(synctex_result, window, cx);
+                                })
+                                .ok();
+                        }
+                        Ok(None) => {
+                            log::info!("SyncTeX forward search returned no results");
+                        }
+                        Err(error) => {
+                            log::error!("SyncTeX forward search failed: {:?}", error);
+                        }
+                    }
+                })
+                .detach();
+            },
+        );
     }
 }
 
@@ -1064,6 +1255,47 @@ fn find_pdf_for_active_tex(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+fn find_pdf_for_synctex(
+    workspace: &Workspace,
+    tex_abs_path: &Path,
+    worktree_root: &Path,
+    cx: &App,
+) -> Option<PathBuf> {
+    // First, check if there's already an open PDF viewer with a synctex.gz file
+    for viewer in workspace.items_of_type::<PdfViewerView>(cx) {
+        let viewer_pdf_path = viewer.read(cx).pdf_path().to_owned();
+        let synctex_path = viewer_pdf_path.with_extension("synctex.gz");
+        if synctex_path.exists() {
+            return Some(viewer_pdf_path);
+        }
+    }
+
+    // Try current file with .pdf extension
+    let pdf_path = tex_abs_path.with_extension("pdf");
+    if pdf_path.exists() {
+        return Some(pdf_path);
+    }
+
+    // Scan the worktree root for .synctex.gz files (multi-file project case)
+    if let Ok(entries) = std::fs::read_dir(worktree_root) {
+        for entry in entries.filter_map(|e| e.ok()) {
+            let path = entry.path();
+            let file_name = match path.file_name().and_then(|n| n.to_str()) {
+                Some(name) => name.to_owned(),
+                None => continue,
+            };
+            if let Some(stem) = file_name.strip_suffix(".synctex.gz") {
+                let pdf_path = worktree_root.join(format!("{}.pdf", stem));
+                if pdf_path.exists() {
+                    return Some(pdf_path);
+                }
+            }
+        }
+    }
+
+    None
 }
 
 fn render_pdf_pages(
@@ -1511,6 +1743,143 @@ fn build_selection_highlighted_image(
     )])))
 }
 
+fn build_synctex_highlighted_image(
+    rendered_page: &RenderedPage,
+    page_data: &PageSearchData,
+    highlight_rect: &mupdf::Rect,
+    zoom_level: f32,
+) -> Option<Arc<RenderImage>> {
+    let source_image = &rendered_page.image;
+    let source_bytes = source_image.as_bytes(0)?;
+    let (width, height) = (rendered_page.width, rendered_page.height);
+
+    let mut image_data = source_bytes.to_vec();
+
+    let page_bounds = &page_data.page_bounds;
+    if page_bounds.x1 <= page_bounds.x0 || page_bounds.y1 <= page_bounds.y0 {
+        return None;
+    }
+
+    let scale = (DEFAULT_DPI * zoom_level) / 72.0;
+
+    let px_x0 = ((highlight_rect.x0 - page_bounds.x0) * scale).round() as i32;
+    let px_y0 = ((highlight_rect.y0 - page_bounds.y0) * scale).round() as i32;
+    let px_x1 = ((highlight_rect.x1 - page_bounds.x0) * scale).round() as i32;
+    let px_y1 = ((highlight_rect.y1 - page_bounds.y0) * scale).round() as i32;
+
+    let px_x0 = px_x0.max(0) as u32;
+    let px_y0 = px_y0.max(0) as u32;
+    let px_x1 = (px_x1.max(0) as u32).min(width);
+    let px_y1 = (px_y1.max(0) as u32).min(height);
+
+    // Orange highlight in BGRA format for SyncTeX forward search
+    let (highlight_b, highlight_g, highlight_r, highlight_a) = (0u8, 140u8, 255u8, 100u8);
+
+    for y in px_y0..px_y1 {
+        for x in px_x0..px_x1 {
+            let pixel_offset = ((y * width + x) * 4) as usize;
+            if pixel_offset + 3 < image_data.len() {
+                let alpha = highlight_a as f32 / 255.0;
+                let inv_alpha = 1.0 - alpha;
+
+                let existing_b = image_data[pixel_offset] as f32;
+                let existing_g = image_data[pixel_offset + 1] as f32;
+                let existing_r = image_data[pixel_offset + 2] as f32;
+
+                image_data[pixel_offset] =
+                    (existing_b * inv_alpha + highlight_b as f32 * alpha) as u8;
+                image_data[pixel_offset + 1] =
+                    (existing_g * inv_alpha + highlight_g as f32 * alpha) as u8;
+                image_data[pixel_offset + 2] =
+                    (existing_r * inv_alpha + highlight_r as f32 * alpha) as u8;
+            }
+        }
+    }
+
+    let highlighted = RgbaImage::from_raw(width, height, image_data)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(
+        highlighted,
+    )])))
+}
+
+fn run_synctex_forward(
+    line: u32,
+    column: u32,
+    tex_path: &Path,
+    pdf_path: &Path,
+) -> Result<Option<SyncTexResult>> {
+    let tex_path_str = tex_path
+        .to_str()
+        .context("TeX path contains non-UTF-8 characters")?;
+    let pdf_path_str = pdf_path
+        .to_str()
+        .context("PDF path contains non-UTF-8 characters")?;
+
+    let input_spec = format!("{}:{}:{}", line, column, tex_path_str);
+
+    let output = Command::new("synctex")
+        .args(["view", "-i", &input_spec, "-o", pdf_path_str])
+        .output();
+
+    let output = match output {
+        Ok(output) => output,
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                log::warn!("synctex command not found; install a TeX distribution to enable forward search");
+                return Ok(None);
+            }
+            return Err(error).context("Failed to run synctex command");
+        }
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_synctex_output(&stdout)
+}
+
+fn parse_synctex_output(output: &str) -> Result<Option<SyncTexResult>> {
+    let mut page = None;
+    let mut x = None;
+    let mut y = None;
+    let mut h = None;
+    let mut v = None;
+    let mut width = None;
+    let mut height = None;
+
+    for line in output.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("Page:") {
+            page = value.trim().parse::<usize>().ok();
+        } else if let Some(value) = line.strip_prefix("x:") {
+            x = value.trim().parse::<f32>().ok();
+        } else if let Some(value) = line.strip_prefix("y:") {
+            y = value.trim().parse::<f32>().ok();
+        } else if let Some(value) = line.strip_prefix("h:") {
+            h = value.trim().parse::<f32>().ok();
+        } else if let Some(value) = line.strip_prefix("v:") {
+            v = value.trim().parse::<f32>().ok();
+        } else if let Some(value) = line.strip_prefix("W:") {
+            width = value.trim().parse::<f32>().ok();
+        } else if let Some(value) = line.strip_prefix("H:") {
+            height = value.trim().parse::<f32>().ok();
+        }
+    }
+
+    // Prefer h/v coordinates over x/y when both are present
+    let final_x = h.or(x);
+    let final_y = v.or(y);
+
+    match (page, final_x, final_y) {
+        (Some(page), Some(x), Some(y)) => Ok(Some(SyncTexResult {
+            page,
+            x,
+            y,
+            width: width.unwrap_or(0.0),
+            height: height.unwrap_or(10.0),
+        })),
+        _ => Ok(None),
+    }
+}
+
 impl Render for PdfViewerView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page_label = self.current_page_label();
@@ -1592,10 +1961,16 @@ impl Render for PdfViewerView {
                                 self.list_state.clone(),
                                 cx.processor(move |this, page_idx, _window, _cx| {
                                     let page_image = this
-                                        .selection_highlighted_pages
-                                        .get(page_idx)
-                                        .cloned()
-                                        .flatten()
+                                        .synctex_highlight
+                                        .as_ref()
+                                        .filter(|h| h.page_index == page_idx)
+                                        .and_then(|h| h.highlighted_page.clone())
+                                        .or_else(|| {
+                                            this.selection_highlighted_pages
+                                                .get(page_idx)
+                                                .cloned()
+                                                .flatten()
+                                        })
                                         .or_else(|| {
                                             this.highlighted_pages
                                                 .get(page_idx)
