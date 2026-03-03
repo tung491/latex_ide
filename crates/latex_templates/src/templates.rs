@@ -109,10 +109,8 @@ fn load_single_custom_template(template_dir: &Path) -> Result<LatexTemplate> {
         .with_context(|| format!("Failed to parse {}", config_path.display()))?;
 
     let category = match config.category.as_deref() {
-        Some("academic") => TemplateCategory::Academic,
-        Some("presentation") => TemplateCategory::Presentation,
-        Some("correspondence") => TemplateCategory::Correspondence,
-        _ => TemplateCategory::Document,
+        Some(value) => parse_category(value),
+        None => TemplateCategory::Document,
     };
 
     let mut files = Vec::new();
@@ -601,6 +599,260 @@ Please do not hesitate to contact me if you have any questions or require furthe
                 content: latexide_config("main.tex"),
             },
         ],
+    }
+}
+
+fn parse_category(value: &str) -> TemplateCategory {
+    match value.to_lowercase().as_str() {
+        "academic" => TemplateCategory::Academic,
+        "presentation" => TemplateCategory::Presentation,
+        "correspondence" => TemplateCategory::Correspondence,
+        _ => TemplateCategory::Document,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+
+    #[test]
+    fn test_builtin_templates_count() {
+        let templates = builtin_templates();
+        assert_eq!(templates.len(), 6, "expected exactly 6 builtin templates");
+    }
+
+    #[test]
+    fn test_builtin_templates_all_have_non_empty_content() {
+        for template in builtin_templates() {
+            assert!(
+                !template.files.is_empty(),
+                "template '{}' should have at least one file",
+                template.name
+            );
+            let has_non_empty = template.files.iter().any(|file| !file.content.is_empty());
+            assert!(
+                has_non_empty,
+                "template '{}' should have at least one file with non-empty content",
+                template.name
+            );
+        }
+    }
+
+    #[test]
+    fn test_builtin_templates_all_have_names() {
+        for template in builtin_templates() {
+            assert!(
+                !template.name.is_empty(),
+                "every builtin template must have a non-empty name"
+            );
+        }
+    }
+
+    #[test]
+    fn test_builtin_templates_have_main_tex() {
+        for template in builtin_templates() {
+            let has_main_tex = template
+                .files
+                .iter()
+                .any(|file| file.relative_path == PathBuf::from("main.tex"));
+            assert!(
+                has_main_tex,
+                "template '{}' should have a main.tex file",
+                template.name
+            );
+        }
+    }
+
+    #[test]
+    fn test_builtin_templates_have_latexide_config() {
+        for template in builtin_templates() {
+            let has_config = template
+                .files
+                .iter()
+                .any(|file| file.relative_path == PathBuf::from(".latexide.toml"));
+            assert!(
+                has_config,
+                "template '{}' should have a .latexide.toml file",
+                template.name
+            );
+        }
+    }
+
+    #[test]
+    fn test_latexide_config_generates_valid_toml() {
+        let config = latexide_config("main.tex");
+        let parsed: toml::Table =
+            toml::from_str(&config).expect("latexide_config should produce valid TOML");
+        let main_value = parsed
+            .get("main")
+            .expect("TOML should contain a 'main' key");
+        assert_eq!(
+            main_value.as_str(),
+            Some("main.tex"),
+            "main field should be 'main.tex'"
+        );
+    }
+
+    #[test]
+    fn test_latexide_config_preserves_filename() {
+        let config = latexide_config("thesis.tex");
+        let parsed: toml::Table =
+            toml::from_str(&config).expect("latexide_config should produce valid TOML");
+        let main_value = parsed
+            .get("main")
+            .expect("TOML should contain a 'main' key");
+        assert_eq!(
+            main_value.as_str(),
+            Some("thesis.tex"),
+            "main field should be 'thesis.tex'"
+        );
+    }
+
+    #[test]
+    fn test_search_text_contains_name_description_category() {
+        let template = LatexTemplate {
+            name: "TestName".to_string(),
+            description: "TestDescription".to_string(),
+            category: TemplateCategory::Academic,
+            files: Vec::new(),
+            is_custom: false,
+        };
+        let text = template.search_text();
+        assert!(text.contains("TestName"), "search_text should contain name");
+        assert!(
+            text.contains("TestDescription"),
+            "search_text should contain description"
+        );
+        assert!(
+            text.contains("Academic"),
+            "search_text should contain category"
+        );
+    }
+
+    #[test]
+    fn test_search_text_for_each_builtin_template() {
+        for template in builtin_templates() {
+            let text = template.search_text();
+            assert!(
+                !text.is_empty(),
+                "search_text for '{}' should be non-empty",
+                template.name
+            );
+            assert!(
+                text.contains(&template.name),
+                "search_text for '{}' should contain the template name",
+                template.name
+            );
+        }
+    }
+
+    #[test]
+    fn test_template_categories_are_correct() {
+        let templates = builtin_templates();
+        let find = |name: &str| {
+            templates
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("template '{}' not found", name))
+        };
+
+        assert_eq!(find("Article").category, TemplateCategory::Document);
+        assert_eq!(find("Report").category, TemplateCategory::Document);
+        assert_eq!(find("Thesis").category, TemplateCategory::Academic);
+        assert_eq!(find("IEEE Paper").category, TemplateCategory::Academic);
+        assert_eq!(
+            find("Beamer Presentation").category,
+            TemplateCategory::Presentation
+        );
+        assert_eq!(find("Letter").category, TemplateCategory::Correspondence);
+    }
+
+    #[test]
+    fn test_empty_bib_content_is_non_empty() {
+        let content = empty_bib_content();
+        assert!(
+            !content.is_empty(),
+            "empty_bib_content should return a non-empty string"
+        );
+    }
+
+    #[test]
+    fn test_builtin_templates_are_not_custom() {
+        for template in builtin_templates() {
+            assert!(
+                !template.is_custom,
+                "builtin template '{}' should not be marked as custom",
+                template.name
+            );
+        }
+    }
+
+    #[test]
+    fn test_case_insensitive_category_matching() {
+        assert_eq!(parse_category("academic"), TemplateCategory::Academic);
+        assert_eq!(parse_category("Academic"), TemplateCategory::Academic);
+        assert_eq!(parse_category("ACADEMIC"), TemplateCategory::Academic);
+
+        assert_eq!(
+            parse_category("presentation"),
+            TemplateCategory::Presentation
+        );
+        assert_eq!(
+            parse_category("Presentation"),
+            TemplateCategory::Presentation
+        );
+        assert_eq!(
+            parse_category("PRESENTATION"),
+            TemplateCategory::Presentation
+        );
+
+        assert_eq!(
+            parse_category("correspondence"),
+            TemplateCategory::Correspondence
+        );
+        assert_eq!(
+            parse_category("Correspondence"),
+            TemplateCategory::Correspondence
+        );
+
+        assert_eq!(parse_category("unknown"), TemplateCategory::Document);
+        assert_eq!(parse_category(""), TemplateCategory::Document);
+    }
+
+    #[test]
+    fn test_custom_template_loading_with_case_insensitive_category() {
+        let dir = tempfile::tempdir().expect("failed to create tempdir");
+        let template_dir = dir.path().join("my-template");
+        std::fs::create_dir_all(&template_dir).expect("failed to create template dir");
+
+        let config_content = "name = \"My Template\"\ndescription = \"A test\"\ncategory = \"Academic\"\n";
+        let config_path = template_dir.join("template.toml");
+        let mut file =
+            std::fs::File::create(&config_path).expect("failed to create template.toml");
+        file.write_all(config_content.as_bytes())
+            .expect("failed to write template.toml");
+
+        let main_tex_path = template_dir.join("main.tex");
+        std::fs::write(&main_tex_path, "\\documentclass{article}")
+            .expect("failed to write main.tex");
+
+        let template =
+            load_single_custom_template(&template_dir).expect("failed to load custom template");
+        assert_eq!(template.name, "My Template");
+        assert_eq!(template.category, TemplateCategory::Academic);
+        assert!(template.is_custom);
+    }
+
+    #[test]
+    fn test_builtin_templates_descriptions_are_non_empty() {
+        for template in builtin_templates() {
+            assert!(
+                !template.description.is_empty(),
+                "template '{}' should have a non-empty description",
+                template.name
+            );
+        }
     }
 }
 
