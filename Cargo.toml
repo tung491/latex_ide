@@ -139,6 +139,7 @@ members = [
     "crates/outline_panel",
     "crates/panel",
     "crates/paths",
+    "crates/pdf_viewer",
     "crates/picker",
     "crates/platform_title_bar",
     "crates/prettier",
@@ -386,6 +387,7 @@ outline = { path = "crates/outline" }
 outline_panel = { path = "crates/outline_panel" }
 panel = { path = "crates/panel" }
 paths = { path = "crates/paths" }
+pdf_viewer = { path = "crates/pdf_viewer" }
 perf = { path = "tooling/perf" }
 picker = { path = "crates/picker" }
 prettier = { path = "crates/prettier" }

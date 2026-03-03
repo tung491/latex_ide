@@ -735,6 +735,20 @@ pub mod preview {
             ]
         );
     }
+
+    pub mod pdf {
+        use gpui::actions;
+
+        actions!(
+            pdf,
+            [
+                /// Opens a PDF viewer for a file.
+                OpenPdfViewer,
+                /// Opens a PDF viewer in a split pane.
+                OpenPdfViewerToTheSide,
+            ]
+        );
+    }
 }
 
 pub mod notebook {

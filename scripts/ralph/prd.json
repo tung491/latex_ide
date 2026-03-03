@@ -1,0 +1,223 @@
+{
+  "projectName": "Zed LaTeX IDE",
+  "branchName": "ralph/latex-ide",
+  "description": "Transform Zed into a fast, minimalist LaTeX IDE that brings the core experience of Overleaf to the desktop with native PDF viewing, SyncTeX, agentic compilation, reference management, and AI research assistance.",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "Native PDF viewer panel",
+      "description": "As a LaTeX user, I want to view my compiled PDF inside Zed so that I don't need to switch to an external viewer.",
+      "acceptanceCriteria": [
+        "PDF rendered natively via a Rust PDF library (mupdf-rs or pdfium) in a GPUI element",
+        "Supports page navigation (scroll, page up/down, go-to-page)",
+        "Supports zoom in/out and fit-to-width/fit-to-page",
+        "Renders at native display DPI (Retina-aware)",
+        "Opens automatically when a .tex file is compiled",
+        "PDF reloads automatically when the output file changes on disk"
+      ],
+      "passes": false,
+      "priority": 1
+    },
+    {
+      "id": "US-002",
+      "title": "PDF text search",
+      "description": "As a user, I want to search for text within the PDF viewer so that I can quickly find content in my compiled document.",
+      "acceptanceCriteria": [
+        "Search bar activated via Cmd+F when PDF viewer is focused",
+        "Highlights all matches in the visible viewport",
+        "Navigate between matches with Enter/Shift+Enter",
+        "Shows match count (e.g., '3 of 17')",
+        "Search is case-insensitive by default with case-sensitive toggle"
+      ],
+      "passes": false,
+      "priority": 2
+    },
+    {
+      "id": "US-003",
+      "title": "PDF text copy",
+      "description": "As a user, I want to select and copy text from the PDF viewer so that I can reference compiled output without switching apps.",
+      "acceptanceCriteria": [
+        "Click-and-drag to select text regions in the PDF",
+        "Selected text highlighted visually",
+        "Cmd+C copies selected text to clipboard",
+        "Selection works across page boundaries",
+        "Right-click context menu with Copy option"
+      ],
+      "passes": false,
+      "priority": 3
+    },
+    {
+      "id": "US-004",
+      "title": "SyncTeX forward search (.tex to PDF)",
+      "description": "As a user, I want to click a location in my .tex source and jump to the corresponding position in the PDF so that I can see what my source produces.",
+      "acceptanceCriteria": [
+        "Keybinding (Cmd+Shift+J or similar) triggers forward search from cursor position",
+        "PDF viewer scrolls to and highlights the corresponding region",
+        "Works with multi-file projects (resolves input/include paths)",
+        "Uses SyncTeX data from compilation output",
+        "Highlight fades after 2 seconds"
+      ],
+      "passes": false,
+      "priority": 4
+    },
+    {
+      "id": "US-005",
+      "title": "SyncTeX inverse search (PDF to .tex)",
+      "description": "As a user, I want to click a location in the PDF and jump to the corresponding source line so that I can edit what I see.",
+      "acceptanceCriteria": [
+        "Cmd+Click (or double-click) on PDF text triggers inverse search",
+        "Editor opens the correct .tex file and scrolls to the corresponding line",
+        "Cursor placed at the matched position",
+        "Works with multi-file projects",
+        "Visual indicator in the editor gutter for the matched line"
+      ],
+      "passes": false,
+      "priority": 5
+    },
+    {
+      "id": "US-006",
+      "title": "Agentic auto-compile on save",
+      "description": "As a user, I want my LaTeX project to compile automatically when I save so that I always see up-to-date output.",
+      "acceptanceCriteria": [
+        "Compilation triggers automatically on file save (.tex, .bib, .cls, .sty)",
+        "Uses latexmk (or configurable toolchain) under the hood",
+        "Compilation runs in the background without blocking the editor",
+        "Status bar shows compilation state: idle / compiling / success / error",
+        "Debounces rapid saves (waits 500ms after last save before compiling)",
+        "Compilation output log accessible via a panel"
+      ],
+      "passes": false,
+      "priority": 6
+    },
+    {
+      "id": "US-007",
+      "title": "AI error diagnosis and auto-fix",
+      "description": "As a user, I want the IDE to automatically diagnose LaTeX compilation errors and suggest fixes so that I spend less time debugging.",
+      "acceptanceCriteria": [
+        "On compilation failure, AI agent reads the .log file",
+        "Errors displayed in a diagnostics panel with file, line, and message",
+        "AI generates a suggested fix for each error with explanation",
+        "Apply Fix button applies the suggestion directly to the source",
+        "Errors shown as inline diagnostics (red squiggles) in the editor",
+        "Agent can auto-fix common errors without user intervention when enabled"
+      ],
+      "passes": false,
+      "priority": 7
+    },
+    {
+      "id": "US-008",
+      "title": "Multi-file project detection",
+      "description": "As a user, I want the IDE to automatically detect my main .tex file and resolve all input/include references so that compilation just works.",
+      "acceptanceCriteria": [
+        "Scans workspace for files containing documentclass to identify root file(s)",
+        "Resolves input{}, include{}, bibliography{} to actual file paths",
+        "If multiple root files found, prompts user to select or uses config",
+        "Supports override via .latexide.toml config: main = thesis.tex",
+        "File tree shows LaTeX project structure with includes indented"
+      ],
+      "passes": false,
+      "priority": 8
+    },
+    {
+      "id": "US-009",
+      "title": "BibTeX autocomplete",
+      "description": "As a user, I want autocomplete suggestions when typing cite{} commands so that I can quickly reference my bibliography.",
+      "acceptanceCriteria": [
+        "Parses all .bib files in the project",
+        "Autocomplete triggers inside cite{}, citep{}, citet{}, autocite{}, etc.",
+        "Each suggestion shows: citation key, author(s), title, year",
+        "Fuzzy matching on key, author, and title",
+        "Updates when .bib files change"
+      ],
+      "passes": false,
+      "priority": 9
+    },
+    {
+      "id": "US-010",
+      "title": "Built-in reference manager",
+      "description": "As a user, I want to manage my bibliography entries within the IDE so that I don't need a separate reference manager.",
+      "acceptanceCriteria": [
+        "Dedicated panel listing all entries from project .bib files",
+        "Add entry by DOI: paste DOI, fetch metadata, generate BibTeX",
+        "Add entry by arXiv ID: paste arXiv ID, fetch metadata, generate BibTeX",
+        "Add entry by title search (CrossRef / Semantic Scholar API)",
+        "Duplicate detection: warn when importing an entry that matches an existing key or DOI",
+        "Edit entries inline with field validation",
+        "Delete entries with confirmation"
+      ],
+      "passes": false,
+      "priority": 10
+    },
+    {
+      "id": "US-011",
+      "title": "Side-by-side editor + PDF layout",
+      "description": "As a user, I want the PDF viewer to open alongside my editor in a split pane so that I can see source and output simultaneously.",
+      "acceptanceCriteria": [
+        "When compilation succeeds, PDF viewer opens in a right split pane by default",
+        "User can drag the PDF viewer to any pane position",
+        "Layout preference persists across sessions",
+        "Keybinding to toggle PDF viewer visibility",
+        "PDF viewer resizes fluidly with the pane"
+      ],
+      "passes": false,
+      "priority": 11
+    },
+    {
+      "id": "US-012",
+      "title": "AI research assistant",
+      "description": "As a researcher, I want AI assistance for citation lookup, paper summarization, and equation generation so that I can accelerate my writing workflow.",
+      "acceptanceCriteria": [
+        "Command palette action: LaTeX: Ask Research Assistant",
+        "Natural language query finds relevant papers (Semantic Scholar API)",
+        "Summarize a paper given its DOI or arXiv ID",
+        "Generate LaTeX equations from natural language description",
+        "Insert generated BibTeX entries directly into .bib file",
+        "Conversation context aware of the current document content"
+      ],
+      "passes": false,
+      "priority": 12
+    },
+    {
+      "id": "US-013",
+      "title": "LaTeX snippet and environment completions",
+      "description": "As a user, I want intelligent completions for LaTeX commands and environments so that I can write faster.",
+      "acceptanceCriteria": [
+        "Completions for common commands: begin{}, section{}, frac{}{}, ref{}, etc.",
+        "Environment completions: typing begin{eq triggers equation, align, etc.",
+        "Label/reference completions: ref{} and label{} aware of all labels in project",
+        "Package-aware completions (e.g., amsmath commands only when package is loaded)",
+        "Bracket/brace auto-pairing for LaTeX delimiters"
+      ],
+      "passes": false,
+      "priority": 13
+    },
+    {
+      "id": "US-014",
+      "title": "Error gutter markers and diagnostics",
+      "description": "As a user, I want to see compilation errors and warnings directly in the editor gutter so that I can spot issues at a glance.",
+      "acceptanceCriteria": [
+        "Red markers in gutter for errors, yellow for warnings",
+        "Hover over marker shows error/warning message",
+        "Click marker jumps to the diagnostics panel",
+        "Markers update after each compilation",
+        "Supports errors from LaTeX log, BibTeX log, and linter"
+      ],
+      "passes": false,
+      "priority": 14
+    },
+    {
+      "id": "US-015",
+      "title": "Project templates",
+      "description": "As a user, I want to start new LaTeX projects from templates so that I can begin writing immediately.",
+      "acceptanceCriteria": [
+        "Command palette action: LaTeX: New Project from Template",
+        "Built-in templates: Article, Report, Thesis, Beamer Presentation, Letter, IEEE/ACM paper",
+        "Each template includes appropriate preamble, structure, and sample content",
+        "Template creates a project directory with main.tex, references.bib, and .latexide.toml",
+        "User can add custom templates to a templates directory"
+      ],
+      "passes": false,
+      "priority": 15
+    }
+  ]
+}

@@ -716,6 +716,7 @@ fn main() {
         feedback::init(cx);
         markdown_preview::init(cx);
         svg_preview::init(cx);
+        pdf_viewer::init(cx);
         onboarding::init(cx);
         settings_ui::init(cx);
         keymap_editor::init(cx);

@@ -1,0 +1,24 @@
+[package]
+name = "pdf_viewer"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/pdf_viewer.rs"
+
+[dependencies]
+anyhow.workspace = true
+file_icons.workspace = true
+gpui.workspace = true
+image.workspace = true
+log.workspace = true
+mupdf = "0.6"
+project.workspace = true
+ui.workspace = true
+workspace.workspace = true
+zed_actions.workspace = true
