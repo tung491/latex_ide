@@ -776,6 +776,8 @@ pub mod preview {
                 AutoFixAll,
                 /// Toggles automatic fix application for common errors.
                 ToggleAutoFix,
+                /// Opens the citation picker to insert a BibTeX citation key.
+                InsertCitation,
             ]
         );
     }

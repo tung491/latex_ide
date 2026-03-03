@@ -9949,6 +9949,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "latex_bib"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "editor",
+ "fuzzy",
+ "gpui",
+ "language",
+ "log",
+ "menu",
+ "picker",
+ "project",
+ "regex",
+ "ui",
+ "util",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "latex_compiler"
 version = "0.1.0"
 dependencies = [
@@ -22532,6 +22553,7 @@ dependencies = [
  "language_selector",
  "language_tools",
  "languages",
+ "latex_bib",
  "latex_compiler",
  "line_ending_selector",
  "log",
