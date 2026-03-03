@@ -113,6 +113,7 @@ members = [
     "crates/language_selector",
     "crates/language_tools",
     "crates/languages",
+    "crates/latex_api",
     "crates/latex_bib",
     "crates/latex_completions",
     "crates/latex_compiler",
@@ -364,6 +365,7 @@ language_onboarding = { path = "crates/language_onboarding" }
 language_selector = { path = "crates/language_selector" }
 language_tools = { path = "crates/language_tools" }
 languages = { path = "crates/languages" }
+latex_api = { path = "crates/latex_api" }
 latex_bib = { path = "crates/latex_bib" }
 latex_completions = { path = "crates/latex_completions" }
 latex_compiler = { path = "crates/latex_compiler" }

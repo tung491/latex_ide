@@ -9949,25 +9949,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "latex_api"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures 0.3.32",
+ "http_client",
+ "percent-encoding",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "latex_bib"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "collections",
  "editor",
- "futures 0.3.32",
  "fuzzy",
  "gpui",
  "http_client",
  "language",
+ "latex_api",
  "log",
  "menu",
- "percent-encoding",
  "picker",
  "project",
- "regex",
- "serde",
- "serde_json",
  "ui",
  "util",
  "workspace",
@@ -10020,16 +10029,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "editor",
- "futures 0.3.32",
  "gpui",
  "http_client",
  "language",
+ "latex_api",
  "log",
- "percent-encoding",
  "project",
  "regex",
- "serde",
- "serde_json",
  "ui",
  "util",
  "workspace",

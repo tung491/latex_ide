@@ -1,11 +1,8 @@
 use crate::bib_index::{BibIndex, BibIndexEvent};
 use crate::bib_parser::{self, BibEntry};
 use collections::HashMap;
-use futures::AsyncReadExt as _;
 use gpui::{App, AppContext as _, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Task};
-use http_client::{AsyncBody, HttpRequestExt as _, RedirectPolicy};
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use std::sync::Arc;
+use latex_api::PaperInfo;
 use ui::prelude::*;
 use util::ResultExt as _;
 use workspace::dock::{DockPosition, Panel, PanelEvent};
@@ -27,15 +24,6 @@ enum PanelStatus {
     Success(String),
 }
 
-#[derive(Debug, Clone)]
-struct SearchResult {
-    title: String,
-    authors: String,
-    year: String,
-    doi: Option<String>,
-    arxiv_id: Option<String>,
-}
-
 pub struct ReferenceManagerPanel {
     bib_index: Entity<BibIndex>,
     focus_handle: FocusHandle,
@@ -43,7 +31,7 @@ pub struct ReferenceManagerPanel {
     input_mode: InputMode,
     input_text: String,
     status: PanelStatus,
-    search_results: Vec<SearchResult>,
+    search_results: Vec<PaperInfo>,
     selected_search_index: Option<usize>,
     expanded_entry: Option<usize>,
     editing_fields: Option<EditingState>,
@@ -163,14 +151,13 @@ impl ReferenceManagerPanel {
 
         let http_client = cx.http_client();
         let bib_index = self.bib_index.clone();
-        let url = format!("https://doi.org/{}", doi_cleaned);
 
         self._fetch_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn({
                     let http_client = http_client.clone();
-                    let url = url.clone();
-                    async move { fetch_bibtex_from_doi(&http_client, &url).await }
+                    let doi_cleaned = doi_cleaned.clone();
+                    async move { latex_api::fetch_bibtex_from_doi(&http_client, &doi_cleaned).await }
                 })
                 .await;
 
@@ -237,7 +224,7 @@ impl ReferenceManagerPanel {
                 .background_spawn({
                     let http_client = http_client.clone();
                     let id_cleaned = id_cleaned.clone();
-                    async move { fetch_bibtex_from_arxiv(&http_client, &id_cleaned).await }
+                    async move { latex_api::fetch_bibtex_from_arxiv(&http_client, &id_cleaned).await }
                 })
                 .await;
 
@@ -295,7 +282,7 @@ impl ReferenceManagerPanel {
                 .background_spawn({
                     let http_client = http_client.clone();
                     let query = query.clone();
-                    async move { search_semantic_scholar_api(&http_client, &query).await }
+                    async move { latex_api::search_semantic_scholar(&http_client, &query).await }
                 })
                 .await;
 
@@ -340,7 +327,17 @@ impl ReferenceManagerPanel {
             }
             self.fetch_by_doi(doi.clone(), cx);
         } else {
-            let bibtex = generate_bibtex_from_search_result(&result);
+            let bibtex = result
+                .bibtex
+                .unwrap_or_else(|| {
+                    latex_api::generate_bibtex_from_paper(
+                        &result.title,
+                        &result.authors,
+                        &result.year,
+                        result.doi.as_deref(),
+                        result.arxiv_id.as_deref(),
+                    )
+                });
             let entries = bib_parser::parse_bib_file(&bibtex);
             if let Some(entry) = entries.first() {
                 if self
@@ -1076,313 +1073,6 @@ impl Panel for ReferenceManagerPanel {
     }
 }
 
-async fn fetch_bibtex_from_doi(
-    http_client: &Arc<dyn http_client::HttpClient>,
-    url: &str,
-) -> anyhow::Result<String> {
-    let request = http_client::http::Request::builder()
-        .method(http_client::Method::GET)
-        .uri(url)
-        .header("Accept", "application/x-bibtex")
-        .follow_redirects(RedirectPolicy::FollowAll)
-        .body(AsyncBody::empty())?;
-
-    let mut response = http_client.send(request).await?;
-
-    if !response.status().is_success() {
-        anyhow::bail!("DOI lookup failed with status: {}", response.status());
-    }
-
-    let mut body = Vec::new();
-    response.body_mut().read_to_end(&mut body).await?;
-    let text = String::from_utf8(body)?;
-    Ok(text)
-}
-
-async fn fetch_bibtex_from_arxiv(
-    http_client: &Arc<dyn http_client::HttpClient>,
-    arxiv_id: &str,
-) -> anyhow::Result<String> {
-    let url = format!("https://export.arxiv.org/api/query?id_list={}", arxiv_id);
-
-    let request = http_client::http::Request::builder()
-        .method(http_client::Method::GET)
-        .uri(&url)
-        .follow_redirects(RedirectPolicy::FollowAll)
-        .body(AsyncBody::empty())?;
-
-    let mut response = http_client.send(request).await?;
-
-    if !response.status().is_success() {
-        anyhow::bail!(
-            "arXiv API request failed with status: {}",
-            response.status()
-        );
-    }
-
-    let mut body = Vec::new();
-    response.body_mut().read_to_end(&mut body).await?;
-    let xml = String::from_utf8(body)?;
-
-    parse_arxiv_atom_to_bibtex(&xml, arxiv_id)
-}
-
-fn parse_arxiv_atom_to_bibtex(xml: &str, arxiv_id: &str) -> anyhow::Result<String> {
-    let title = extract_xml_element(xml, "title")
-        .map(|titles| titles.into_iter().last().unwrap_or_default())
-        .unwrap_or_default();
-
-    let authors = extract_xml_elements_nested(xml, "author", "name");
-    let author_string = authors.join(" and ");
-
-    let year = extract_xml_element(xml, "published")
-        .and_then(|dates| dates.into_iter().next())
-        .and_then(|date| date.get(..4).map(|s| s.to_string()))
-        .unwrap_or_default();
-
-    let summary = extract_xml_element(xml, "summary")
-        .and_then(|summaries| summaries.into_iter().next())
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-
-    if title.is_empty() && author_string.is_empty() {
-        anyhow::bail!("Could not parse arXiv response for ID: {}", arxiv_id);
-    }
-
-    let citation_key = generate_arxiv_citation_key(&author_string, &year, arxiv_id);
-
-    let mut bibtex = format!("@article{{{},\n", citation_key);
-    bibtex.push_str(&format!("  title = {{{}}},\n", title));
-    if !author_string.is_empty() {
-        bibtex.push_str(&format!("  author = {{{}}},\n", author_string));
-    }
-    if !year.is_empty() {
-        bibtex.push_str(&format!("  year = {{{}}},\n", year));
-    }
-    bibtex.push_str(&format!("  eprint = {{{}}},\n", arxiv_id));
-    bibtex.push_str("  archiveprefix = {arXiv},\n");
-    if !summary.is_empty() {
-        bibtex.push_str(&format!(
-            "  abstract = {{{}}},\n",
-            summary.replace('{', "\\{").replace('}', "\\}")
-        ));
-    }
-    bibtex.push('}');
-
-    Ok(bibtex)
-}
-
-fn extract_xml_element(xml: &str, tag: &str) -> Option<Vec<String>> {
-    let open_tag = format!("<{}", tag);
-    let close_tag = format!("</{}>", tag);
-    let mut results = Vec::new();
-
-    let mut search_from = 0;
-    while let Some(start_pos) = xml[search_from..].find(&open_tag) {
-        let abs_start = search_from + start_pos;
-        let after_tag = &xml[abs_start + open_tag.len()..];
-        let content_start = after_tag.find('>')? + 1;
-        let content = &xml[abs_start + open_tag.len() + content_start..];
-        if let Some(end_pos) = content.find(&close_tag) {
-            results.push(content[..end_pos].to_string());
-            search_from = abs_start + open_tag.len() + content_start + end_pos + close_tag.len();
-        } else {
-            break;
-        }
-    }
-
-    if results.is_empty() {
-        None
-    } else {
-        Some(results)
-    }
-}
-
-fn extract_xml_elements_nested(xml: &str, outer_tag: &str, inner_tag: &str) -> Vec<String> {
-    let open_outer = format!("<{}", outer_tag);
-    let close_outer = format!("</{}>", outer_tag);
-    let mut results = Vec::new();
-
-    let mut search_from = 0;
-    while let Some(start_pos) = xml[search_from..].find(&open_outer) {
-        let abs_start = search_from + start_pos;
-        if let Some(end_pos) = xml[abs_start..].find(&close_outer) {
-            let outer_content = &xml[abs_start..abs_start + end_pos + close_outer.len()];
-            if let Some(inner_values) = extract_xml_element(outer_content, inner_tag) {
-                for value in inner_values {
-                    results.push(value);
-                }
-            }
-            search_from = abs_start + end_pos + close_outer.len();
-        } else {
-            break;
-        }
-    }
-
-    results
-}
-
-fn generate_arxiv_citation_key(authors: &str, year: &str, arxiv_id: &str) -> String {
-    let first_author_last = authors
-        .split(" and ")
-        .next()
-        .unwrap_or("")
-        .split_whitespace()
-        .last()
-        .unwrap_or("unknown")
-        .to_lowercase()
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect::<String>();
-
-    if !first_author_last.is_empty() && !year.is_empty() {
-        format!("{}{}", first_author_last, year)
-    } else {
-        format!("arxiv_{}", arxiv_id.replace('.', "_").replace('/', "_"))
-    }
-}
-
-#[derive(serde::Deserialize)]
-struct SemanticScholarResponse {
-    data: Option<Vec<SemanticScholarPaper>>,
-}
-
-#[derive(serde::Deserialize)]
-struct SemanticScholarPaper {
-    title: Option<String>,
-    year: Option<i32>,
-    authors: Option<Vec<SemanticScholarAuthor>>,
-    #[serde(rename = "externalIds")]
-    external_ids: Option<SemanticScholarExternalIds>,
-}
-
-#[derive(serde::Deserialize)]
-struct SemanticScholarAuthor {
-    name: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
-struct SemanticScholarExternalIds {
-    #[serde(rename = "DOI")]
-    doi: Option<String>,
-    #[serde(rename = "ArXiv")]
-    arxiv: Option<String>,
-}
-
-// Encodes unreserved characters per RFC 3986, but preserves alphanumerics,
-// '-', '_', '.', '~' and converts spaces to '+' for query parameter use.
-const QUERY_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'~');
-
-fn url_encode_query(query: &str) -> String {
-    utf8_percent_encode(query, QUERY_ENCODE_SET)
-        .to_string()
-        .replace("%20", "+")
-}
-
-async fn search_semantic_scholar_api(
-    http_client: &Arc<dyn http_client::HttpClient>,
-    query: &str,
-) -> anyhow::Result<Vec<SearchResult>> {
-    let encoded_query = url_encode_query(query);
-    let url = format!(
-        "https://api.semanticscholar.org/graph/v1/paper/search?query={}&fields=title,authors,year,externalIds&limit=10",
-        encoded_query
-    );
-
-    let request = http_client::http::Request::builder()
-        .method(http_client::Method::GET)
-        .uri(&url)
-        .follow_redirects(RedirectPolicy::FollowAll)
-        .body(AsyncBody::empty())?;
-
-    let mut response = http_client.send(request).await?;
-
-    if !response.status().is_success() {
-        anyhow::bail!(
-            "Semantic Scholar search failed with status: {}",
-            response.status()
-        );
-    }
-
-    let mut body = Vec::new();
-    response.body_mut().read_to_end(&mut body).await?;
-    let text = String::from_utf8(body)?;
-
-    let parsed: SemanticScholarResponse = serde_json::from_str(&text)?;
-
-    let results = parsed
-        .data
-        .unwrap_or_default()
-        .into_iter()
-        .map(|paper| {
-            let authors = paper
-                .authors
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|a| a.name)
-                .collect::<Vec<_>>()
-                .join(", ");
-
-            SearchResult {
-                title: paper.title.unwrap_or_else(|| "Untitled".to_string()),
-                authors: if authors.is_empty() {
-                    "Unknown".to_string()
-                } else {
-                    authors
-                },
-                year: paper
-                    .year
-                    .map(|y| y.to_string())
-                    .unwrap_or_else(|| "n.d.".to_string()),
-                doi: paper.external_ids.as_ref().and_then(|ids| ids.doi.clone()),
-                arxiv_id: paper
-                    .external_ids
-                    .as_ref()
-                    .and_then(|ids| ids.arxiv.clone()),
-            }
-        })
-        .collect();
-
-    Ok(results)
-}
-
-fn generate_bibtex_from_search_result(result: &SearchResult) -> String {
-    let first_author_last = result
-        .authors
-        .split(',')
-        .next()
-        .unwrap_or("")
-        .split_whitespace()
-        .last()
-        .unwrap_or("unknown")
-        .to_lowercase()
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect::<String>();
-
-    let citation_key = format!("{}{}", first_author_last, result.year);
-    let bib_authors = result.authors.replace(", ", " and ");
-
-    let mut bibtex = format!("@article{{{},\n", citation_key);
-    bibtex.push_str(&format!("  title = {{{}}},\n", result.title));
-    bibtex.push_str(&format!("  author = {{{}}},\n", bib_authors));
-    bibtex.push_str(&format!("  year = {{{}}},\n", result.year));
-    if let Some(doi) = &result.doi {
-        bibtex.push_str(&format!("  doi = {{{}}},\n", doi));
-    }
-    if let Some(arxiv) = &result.arxiv_id {
-        bibtex.push_str(&format!("  eprint = {{{}}},\n", arxiv));
-        bibtex.push_str("  archiveprefix = {arXiv},\n");
-    }
-    bibtex.push('}');
-    bibtex
-}
-
 fn append_entry_to_bib_file(
     bib_index: &Entity<BibIndex>,
     bibtex: &str,
@@ -1504,43 +1194,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_arxiv_atom_to_bibtex() {
-        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <entry>
-    <title>Attention Is All You Need</title>
-    <author><name>Ashish Vaswani</name></author>
-    <author><name>Noam Shazeer</name></author>
-    <published>2017-06-12T00:00:00Z</published>
-    <summary>The dominant sequence transduction models...</summary>
-  </entry>
-</feed>"#;
-
-        let result = parse_arxiv_atom_to_bibtex(xml, "1706.03762").expect("should parse");
-        assert!(result.contains("@article{"));
-        assert!(result.contains("Attention Is All You Need"));
-        assert!(result.contains("Ashish Vaswani"));
-        assert!(result.contains("2017"));
-        assert!(result.contains("1706.03762"));
-    }
-
-    #[test]
-    fn test_generate_bibtex_from_search_result() {
-        let result = SearchResult {
-            title: "Deep Learning".to_string(),
-            authors: "Yann LeCun, Yoshua Bengio".to_string(),
-            year: "2015".to_string(),
-            doi: Some("10.1038/nature14539".to_string()),
-            arxiv_id: None,
-        };
-
-        let bibtex = generate_bibtex_from_search_result(&result);
-        assert!(bibtex.contains("@article{"));
-        assert!(bibtex.contains("Deep Learning"));
-        assert!(bibtex.contains("10.1038/nature14539"));
-    }
-
-    #[test]
     fn test_remove_entry_from_content() {
         let content = r#"@article{smith2020,
   title = {First Paper},
@@ -1574,73 +1227,5 @@ mod tests {
         let result = remove_entry_from_content(content, "only2023");
         assert!(!result.contains("only2023"));
         assert!(result.trim().is_empty() || !result.contains("Only Paper"));
-    }
-
-    #[test]
-    fn test_generate_arxiv_citation_key() {
-        let key =
-            generate_arxiv_citation_key("Ashish Vaswani and Noam Shazeer", "2017", "1706.03762");
-        assert_eq!(key, "vaswani2017");
-
-        let key = generate_arxiv_citation_key("", "", "1706.03762");
-        assert_eq!(key, "arxiv_1706_03762");
-    }
-
-    #[test]
-    fn test_extract_xml_element() {
-        let xml = "<title>Hello World</title>";
-        let result = extract_xml_element(xml, "title");
-        assert_eq!(result, Some(vec!["Hello World".to_string()]));
-    }
-
-    #[test]
-    fn test_extract_xml_elements_nested() {
-        let xml = r#"<author><name>Alice</name></author><author><name>Bob</name></author>"#;
-        let result = extract_xml_elements_nested(xml, "author", "name");
-        assert_eq!(result, vec!["Alice".to_string(), "Bob".to_string()]);
-    }
-
-    #[test]
-    fn test_url_encode_query_spaces() {
-        assert_eq!(url_encode_query("machine learning"), "machine+learning");
-    }
-
-    #[test]
-    fn test_url_encode_query_special_characters() {
-        assert_eq!(url_encode_query("a&b"), "a%26b");
-        assert_eq!(url_encode_query("a#b"), "a%23b");
-        assert_eq!(url_encode_query("a=b"), "a%3Db");
-        assert_eq!(url_encode_query("a?b"), "a%3Fb");
-        assert_eq!(url_encode_query("a+b"), "a%2Bb");
-        assert_eq!(url_encode_query("100%"), "100%25");
-    }
-
-    #[test]
-    fn test_url_encode_query_unicode() {
-        let encoded = url_encode_query("Schr\u{00f6}dinger");
-        assert!(encoded.contains("Schr"));
-        assert!(encoded.contains("%C3%B6"));
-        assert!(encoded.contains("dinger"));
-    }
-
-    #[test]
-    fn test_url_encode_query_empty() {
-        assert_eq!(url_encode_query(""), "");
-    }
-
-    #[test]
-    fn test_url_encode_query_preserves_unreserved() {
-        assert_eq!(
-            url_encode_query("abc-def_ghi.jkl~mno"),
-            "abc-def_ghi.jkl~mno"
-        );
-    }
-
-    #[test]
-    fn test_url_encode_query_mixed() {
-        assert_eq!(
-            url_encode_query("deep learning & NLP: a survey?"),
-            "deep+learning+%26+NLP%3A+a+survey%3F"
-        );
     }
 }
