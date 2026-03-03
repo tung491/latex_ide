@@ -289,8 +289,28 @@ fn create_project_from_template(
     std::fs::create_dir_all(project_dir)
         .with_context(|| format!("Failed to create project directory {}", project_dir.display()))?;
 
+    let canonical_project_dir = project_dir.canonicalize()
+        .with_context(|| format!("Failed to canonicalize project directory {}", project_dir.display()))?;
+
     for file in &template.files {
-        let file_path = project_dir.join(&file.relative_path);
+        if file.relative_path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            log::warn!(
+                "Skipping file with path traversal: {}",
+                file.relative_path.display()
+            );
+            continue;
+        }
+
+        let file_path = canonical_project_dir.join(&file.relative_path);
+
+        if !file_path.starts_with(&canonical_project_dir) {
+            log::warn!(
+                "Skipping file outside project directory: {}",
+                file.relative_path.display()
+            );
+            continue;
+        }
+
         if let Some(parent) = file_path.parent() {
             std::fs::create_dir_all(parent).with_context(|| {
                 format!("Failed to create directory {}", parent.display())
@@ -305,3 +325,108 @@ fn create_project_from_template(
 }
 
 use anyhow::Context as _;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::templates::{LatexTemplate, TemplateCategory, TemplateFile};
+    use std::path::PathBuf;
+
+    fn test_template(files: Vec<TemplateFile>) -> LatexTemplate {
+        LatexTemplate {
+            name: "Test".to_string(),
+            description: "Test template".to_string(),
+            category: TemplateCategory::Document,
+            files,
+            is_custom: false,
+        }
+    }
+
+    #[test]
+    fn test_normal_file_is_created() {
+        let dir = tempfile::tempdir().expect("failed to create tempdir");
+        let template = test_template(vec![TemplateFile {
+            relative_path: PathBuf::from("main.tex"),
+            content: "\\documentclass{article}".to_string(),
+        }]);
+
+        create_project_from_template(dir.path(), &template)
+            .expect("create_project_from_template failed");
+
+        let file_path = dir.path().join("main.tex");
+        assert!(file_path.exists(), "main.tex should exist");
+        let content =
+            std::fs::read_to_string(&file_path).expect("failed to read main.tex");
+        assert_eq!(content, "\\documentclass{article}");
+    }
+
+    #[test]
+    fn test_nested_subdirectory_file_is_created() {
+        let dir = tempfile::tempdir().expect("failed to create tempdir");
+        let template = test_template(vec![TemplateFile {
+            relative_path: PathBuf::from("chapters/intro.tex"),
+            content: "\\chapter{Introduction}".to_string(),
+        }]);
+
+        create_project_from_template(dir.path(), &template)
+            .expect("create_project_from_template failed");
+
+        let file_path = dir.path().join("chapters/intro.tex");
+        assert!(file_path.exists(), "chapters/intro.tex should exist");
+        let content =
+            std::fs::read_to_string(&file_path).expect("failed to read chapters/intro.tex");
+        assert_eq!(content, "\\chapter{Introduction}");
+    }
+
+    #[test]
+    fn test_parent_dir_traversal_is_rejected() {
+        let parent = tempfile::tempdir().expect("failed to create parent tempdir");
+        let project_dir = parent.path().join("project");
+        let template = test_template(vec![
+            TemplateFile {
+                relative_path: PathBuf::from("../escape.txt"),
+                content: "malicious content".to_string(),
+            },
+            TemplateFile {
+                relative_path: PathBuf::from("main.tex"),
+                content: "safe content".to_string(),
+            },
+        ]);
+
+        create_project_from_template(&project_dir, &template)
+            .expect("create_project_from_template failed");
+
+        let escaped_file = parent.path().join("escape.txt");
+        assert!(
+            !escaped_file.exists(),
+            "path traversal file should not be created outside project directory"
+        );
+
+        let safe_file = project_dir.join("main.tex");
+        assert!(safe_file.exists(), "safe file should still be created");
+    }
+
+    #[test]
+    fn test_intermediate_parent_dir_traversal_is_rejected() {
+        let dir = tempfile::tempdir().expect("failed to create tempdir");
+        let template = test_template(vec![TemplateFile {
+            relative_path: PathBuf::from("subdir/../file.tex"),
+            content: "traversal content".to_string(),
+        }]);
+
+        create_project_from_template(dir.path(), &template)
+            .expect("create_project_from_template failed");
+
+        let file_in_project = dir.path().join("file.tex");
+        assert!(
+            !file_in_project.exists(),
+            "file with intermediate traversal should be rejected"
+        );
+
+        let traversal_path = dir.path().join("subdir/../file.tex");
+        assert!(
+            !traversal_path.exists(),
+            "file with intermediate traversal should not be created at traversal path"
+        );
+    }
+}
