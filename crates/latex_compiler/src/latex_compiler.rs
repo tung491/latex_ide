@@ -1,12 +1,14 @@
 mod compile_log_panel;
 pub mod compiler;
 mod diagnostics_panel;
+mod gutter_markers;
 mod status_indicator;
 
 use compile_log_panel::CompileLogPanel;
 use compiler::{CompilerEvent, LatexCompiler};
 use diagnostics_panel::DiagnosticsPanel;
 use gpui::{App, AppContext as _, Context};
+use gutter_markers::LatexGutterMarkers;
 use pdf_viewer::pdf_viewer_view::PdfViewerView;
 use status_indicator::LatexStatusIndicator;
 use workspace::Workspace;
@@ -21,9 +23,15 @@ pub fn init(cx: &mut App) {
             let project = workspace.project().clone();
             let compiler = cx.new(|cx| LatexCompiler::new(project, cx));
 
+            let workspace_weak = workspace.weak_handle();
+            let gutter_markers = cx.new(|cx| {
+                LatexGutterMarkers::new(compiler.clone(), workspace_weak, cx)
+            });
+
             let status_indicator = cx.new(|cx| {
                 let mut indicator = LatexStatusIndicator::new();
                 indicator.set_compiler(compiler.clone(), cx);
+                indicator.set_gutter_markers(gutter_markers);
                 indicator
             });
 

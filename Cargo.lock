@@ -9978,6 +9978,7 @@ name = "latex_compiler"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "editor",
  "gpui",
  "language",
  "log",
@@ -9986,6 +9987,7 @@ dependencies = [
  "regex",
  "serde",
  "tempfile",
+ "text",
  "toml 0.8.23",
  "ui",
  "util",

@@ -1,4 +1,5 @@
 use crate::compiler::{CompilationState, LatexCompiler};
+use crate::gutter_markers::LatexGutterMarkers;
 use gpui::{CursorStyle, Entity, WeakEntity};
 use ui::{CommonAnimationExt as _, Tooltip, prelude::*};
 use workspace::{item::ItemHandle, StatusItemView};
@@ -6,6 +7,7 @@ use workspace::{item::ItemHandle, StatusItemView};
 pub struct LatexStatusIndicator {
     compiler: Option<WeakEntity<LatexCompiler>>,
     _subscription: Option<gpui::Subscription>,
+    _gutter_markers: Option<Entity<LatexGutterMarkers>>,
 }
 
 impl LatexStatusIndicator {
@@ -13,6 +15,7 @@ impl LatexStatusIndicator {
         Self {
             compiler: None,
             _subscription: None,
+            _gutter_markers: None,
         }
     }
 
@@ -25,6 +28,10 @@ impl LatexStatusIndicator {
             cx.notify();
         }));
         self.compiler = Some(compiler.downgrade());
+    }
+
+    pub fn set_gutter_markers(&mut self, gutter_markers: Entity<LatexGutterMarkers>) {
+        self._gutter_markers = Some(gutter_markers);
     }
 }
 
