@@ -145,11 +145,7 @@ impl ResearchAssistantPanel {
         let snapshot = editor_read.buffer().read(cx).snapshot(cx);
         let text = snapshot.text();
 
-        let context = if text.len() > 2000 {
-            text[..2000].to_string()
-        } else {
-            text
-        };
+        let context = truncate_to_char_boundary(&text, 2000).to_string();
 
         self.document_context = Some(context);
     }
@@ -1074,6 +1070,15 @@ async fn fetch_abstract_from_semantic_scholar(
 
 // --- Equation Generation ---
 
+fn truncate_to_char_boundary(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        text
+    } else {
+        let end = text.floor_char_boundary(max_bytes);
+        &text[..end]
+    }
+}
+
 fn generate_latex_equation(description: &str) -> String {
     let desc = description.to_lowercase();
 
@@ -1458,5 +1463,64 @@ mod tests {
         let xml = "<author><name>John</name></author><author><name>Jane</name></author>";
         let result = extract_xml_elements_nested(xml, "author", "name");
         assert_eq!(result, vec!["John".to_string(), "Jane".to_string()]);
+    }
+
+    #[test]
+    fn test_truncate_ascii_short() {
+        let text = "hello world";
+        assert_eq!(truncate_to_char_boundary(text, 2000), "hello world");
+    }
+
+    #[test]
+    fn test_truncate_ascii_exact() {
+        let text = "a".repeat(2000);
+        assert_eq!(truncate_to_char_boundary(&text, 2000).len(), 2000);
+    }
+
+    #[test]
+    fn test_truncate_ascii_long() {
+        let text = "a".repeat(3000);
+        assert_eq!(truncate_to_char_boundary(&text, 2000).len(), 2000);
+    }
+
+    #[test]
+    fn test_truncate_cjk_at_boundary() {
+        // Each CJK character is 3 bytes in UTF-8
+        let text = "a".repeat(1999) + "\u{4f60}"; // 1999 + 3 = 2002 bytes
+        let result = truncate_to_char_boundary(&text, 2000);
+        assert_eq!(result.len(), 1999);
+        assert!(result.is_char_boundary(result.len()));
+    }
+
+    #[test]
+    fn test_truncate_emoji_at_boundary() {
+        // Graduation cap emoji is 4 bytes
+        let text = "a".repeat(1998) + "\u{1F393}"; // 1998 + 4 = 2002 bytes
+        let result = truncate_to_char_boundary(&text, 2000);
+        assert_eq!(result.len(), 1998);
+        assert!(result.is_char_boundary(result.len()));
+    }
+
+    #[test]
+    fn test_truncate_accented_at_boundary() {
+        // 'e' with acute accent (U+00E9) is 2 bytes in UTF-8
+        let text = "a".repeat(1999) + "\u{00E9}"; // 1999 + 2 = 2001 bytes
+        let result = truncate_to_char_boundary(&text, 2000);
+        assert_eq!(result.len(), 1999);
+        assert!(result.is_char_boundary(result.len()));
+    }
+
+    #[test]
+    fn test_truncate_multibyte_fits_exactly() {
+        // 2 bytes char at boundary that fits exactly
+        let text = "a".repeat(1998) + "\u{00E9}"; // 1998 + 2 = 2000 bytes
+        let result = truncate_to_char_boundary(&text, 2000);
+        assert_eq!(result.len(), 2000);
+        assert!(result.ends_with('\u{00E9}'));
+    }
+
+    #[test]
+    fn test_truncate_empty_string() {
+        assert_eq!(truncate_to_char_boundary("", 2000), "");
     }
 }
