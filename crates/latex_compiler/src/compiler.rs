@@ -279,6 +279,59 @@ impl LatexCompiler {
         &self.diagnostics
     }
 
+    pub fn project(&self) -> &Entity<Project> {
+        &self.project
+    }
+
+    pub fn remove_diagnostic(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.diagnostics.len() {
+            self.diagnostics.remove(index);
+            cx.emit(CompilerEvent::DiagnosticsUpdated);
+            cx.notify();
+        }
+    }
+
+    pub fn remove_diagnostics_at_indices(
+        &mut self,
+        indices: &mut Vec<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        indices.sort_unstable();
+        indices.dedup();
+        for &index in indices.iter().rev() {
+            if index < self.diagnostics.len() {
+                self.diagnostics.remove(index);
+            }
+        }
+        cx.emit(CompilerEvent::DiagnosticsUpdated);
+        cx.notify();
+    }
+
+    pub fn resolve_file_path(&self, file_reference: &str, cx: &App) -> Option<PathBuf> {
+        for worktree in self.project.read(cx).worktrees(cx) {
+            let worktree_read = worktree.read(cx);
+            let abs_path = worktree_read.abs_path();
+
+            let candidate = abs_path.join(file_reference);
+            if candidate.exists() {
+                return Some(candidate);
+            }
+
+            let stripped = file_reference.strip_prefix("./").unwrap_or(file_reference);
+            let candidate = abs_path.join(stripped);
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+
+        let as_path = PathBuf::from(file_reference);
+        if as_path.is_absolute() && as_path.exists() {
+            return Some(as_path);
+        }
+
+        None
+    }
+
     pub fn auto_fix_enabled(&self) -> bool {
         self.auto_fix_enabled
     }
