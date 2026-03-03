@@ -792,6 +792,10 @@ pub mod preview {
                 DeleteReference,
                 /// Opens the template picker to create a new LaTeX project from a template.
                 NewLatexProject,
+                /// Opens the AI research assistant panel for citation lookup, paper summarization, and equation generation.
+                AskResearchAssistant,
+                /// Toggles the research assistant panel visibility.
+                ToggleResearchAssistant,
             ]
         );
     }

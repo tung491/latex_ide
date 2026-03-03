@@ -1509,6 +1509,7 @@
     "bindings": {
       "cmd-shift-j": "pdf::SyncTexForwardSearch",
       "cmd-shift-m": "latex::ShowDiagnostics",
+      "cmd-shift-r": "latex::AskResearchAssistant",
       "cmd-shift-v": "pdf::TogglePdfViewer"
     }
   },

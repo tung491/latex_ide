@@ -116,6 +116,7 @@ members = [
     "crates/latex_bib",
     "crates/latex_completions",
     "crates/latex_compiler",
+    "crates/latex_research",
     "crates/latex_templates",
     "crates/line_ending_selector",
     "crates/livekit_api",
@@ -366,6 +367,7 @@ languages = { path = "crates/languages" }
 latex_bib = { path = "crates/latex_bib" }
 latex_completions = { path = "crates/latex_completions" }
 latex_compiler = { path = "crates/latex_compiler" }
+latex_research = { path = "crates/latex_research" }
 latex_templates = { path = "crates/latex_templates" }
 line_ending_selector = { path = "crates/line_ending_selector" }
 livekit_api = { path = "crates/livekit_api" }

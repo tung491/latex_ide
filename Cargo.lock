@@ -10014,6 +10014,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "latex_research"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "editor",
+ "futures 0.3.32",
+ "gpui",
+ "http_client",
+ "language",
+ "log",
+ "project",
+ "regex",
+ "serde",
+ "serde_json",
+ "ui",
+ "util",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
 name = "latex_templates"
 version = "0.1.0"
 dependencies = [
@@ -22599,6 +22620,7 @@ dependencies = [
  "latex_bib",
  "latex_compiler",
  "latex_completions",
+ "latex_research",
  "latex_templates",
  "line_ending_selector",
  "log",

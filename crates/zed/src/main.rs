@@ -720,6 +720,7 @@ fn main() {
         latex_bib::init(cx);
         latex_completions::init(cx);
         latex_compiler::init(cx);
+        latex_research::init(cx);
         latex_templates::init(cx);
         onboarding::init(cx);
         settings_ui::init(cx);
