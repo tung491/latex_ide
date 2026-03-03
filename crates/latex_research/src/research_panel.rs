@@ -4,20 +4,24 @@ use futures::AsyncReadExt as _;
 use gpui::{App, AppContext as _, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Task};
 use http_client::{AsyncBody, HttpRequestExt as _, RedirectPolicy};
 use language::BufferEvent;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use project::Project;
 use regex::Regex;
 use std::sync::{Arc, LazyLock};
-use ui::prelude::*;
 use ui::TintColor;
+use ui::prelude::*;
 use util::ResultExt as _;
-use workspace::dock::{DockPosition, Panel, PanelEvent};
 use workspace::Workspace;
+use workspace::dock::{DockPosition, Panel, PanelEvent};
 
-static DOI_PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^(?:https?://(?:dx\.)?doi\.org/)?10\.\d{4,}/\S+$").expect("valid regex"));
+static DOI_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:https?://(?:dx\.)?doi\.org/)?10\.\d{4,}/\S+$").expect("valid regex")
+});
 
-static ARXIV_PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^(?:https?://arxiv\.org/abs/)?(\d{4}\.\d{4,5}(?:v\d+)?)$").expect("valid regex"));
+static ARXIV_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:https?://arxiv\.org/abs/)?(\d{4}\.\d{4,5}(?:v\d+)?)$")
+        .expect("valid regex")
+});
 
 #[derive(Debug, Clone)]
 enum MessageRole {
@@ -34,9 +38,16 @@ struct ChatMessage {
 
 #[derive(Debug, Clone)]
 enum MessageAction {
-    InsertCitation { bibtex: String, citation_key: String },
-    InsertEquation { latex: String },
-    CopyToClipboard { text: String },
+    InsertCitation {
+        bibtex: String,
+        citation_key: String,
+    },
+    InsertEquation {
+        latex: String,
+    },
+    CopyToClipboard {
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -64,11 +75,7 @@ pub struct ResearchAssistantPanel {
 }
 
 impl ResearchAssistantPanel {
-    pub fn new(
-        project: Entity<Project>,
-        workspace: &Workspace,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(project: Entity<Project>, workspace: &Workspace, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
 
         let mut subscriptions = Vec::new();
@@ -76,9 +83,10 @@ impl ResearchAssistantPanel {
         let buffer_store = project.read(cx).buffer_store().clone();
         subscriptions.push(cx.subscribe(&buffer_store, |this, _, event, cx| {
             if let project::buffer_store::BufferStoreEvent::BufferAdded(buffer) = event {
-                let is_tex_file = buffer.read(cx).file().is_some_and(|file| {
-                    file.path().extension() == Some("tex")
-                });
+                let is_tex_file = buffer
+                    .read(cx)
+                    .file()
+                    .is_some_and(|file| file.path().extension() == Some("tex"));
                 if is_tex_file {
                     this.subscribe_to_buffer(buffer, cx);
                 }
@@ -113,11 +121,7 @@ impl ResearchAssistantPanel {
         }
     }
 
-    fn subscribe_to_buffer(
-        &mut self,
-        buffer: &Entity<language::Buffer>,
-        cx: &mut Context<Self>,
-    ) {
+    fn subscribe_to_buffer(&mut self, buffer: &Entity<language::Buffer>, cx: &mut Context<Self>) {
         let subscription = cx.subscribe(buffer, |this, _buffer, event, cx| {
             if matches!(event, BufferEvent::Saved) {
                 this.document_context = None;
@@ -167,7 +171,8 @@ impl ResearchAssistantPanel {
         self.is_loading = true;
         cx.notify();
 
-        if query.to_lowercase().starts_with("eq:") || query.to_lowercase().starts_with("equation:") {
+        if query.to_lowercase().starts_with("eq:") || query.to_lowercase().starts_with("equation:")
+        {
             let description = if query.to_lowercase().starts_with("eq:") {
                 query[3..].trim().to_string()
             } else {
@@ -279,11 +284,13 @@ impl ResearchAssistantPanel {
         let http_client = cx.http_client();
 
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_spawn({
-                let http_client = http_client.clone();
-                let doi = doi.clone();
-                async move { fetch_paper_info_by_doi(&http_client, &doi).await }
-            }).await;
+            let result = cx
+                .background_spawn({
+                    let http_client = http_client.clone();
+                    let doi = doi.clone();
+                    async move { fetch_paper_info_by_doi(&http_client, &doi).await }
+                })
+                .await;
 
             this.update_in(&mut *cx, |this, _window, cx| {
                 this.is_loading = false;
@@ -295,7 +302,8 @@ impl ResearchAssistantPanel {
                         );
 
                         if !paper.abstract_text.is_empty() {
-                            content.push_str(&format!("**Abstract:**\n{}\n\n", paper.abstract_text));
+                            content
+                                .push_str(&format!("**Abstract:**\n{}\n\n", paper.abstract_text));
                         }
 
                         if let Some(doi) = &paper.doi {
@@ -332,19 +340,27 @@ impl ResearchAssistantPanel {
                     }
                 }
                 cx.notify();
-            }).log_err();
+            })
+            .log_err();
         }));
     }
 
-    fn fetch_paper_by_arxiv(&mut self, arxiv_id: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn fetch_paper_by_arxiv(
+        &mut self,
+        arxiv_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let http_client = cx.http_client();
 
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_spawn({
-                let http_client = http_client.clone();
-                let arxiv_id = arxiv_id.clone();
-                async move { fetch_paper_info_by_arxiv(&http_client, &arxiv_id).await }
-            }).await;
+            let result = cx
+                .background_spawn({
+                    let http_client = http_client.clone();
+                    let arxiv_id = arxiv_id.clone();
+                    async move { fetch_paper_info_by_arxiv(&http_client, &arxiv_id).await }
+                })
+                .await;
 
             this.update_in(&mut *cx, |this, _window, cx| {
                 this.is_loading = false;
@@ -356,7 +372,8 @@ impl ResearchAssistantPanel {
                         );
 
                         if !paper.abstract_text.is_empty() {
-                            content.push_str(&format!("**Abstract:**\n{}\n\n", paper.abstract_text));
+                            content
+                                .push_str(&format!("**Abstract:**\n{}\n\n", paper.abstract_text));
                         }
 
                         if let Some(arxiv) = &paper.arxiv_id {
@@ -390,7 +407,8 @@ impl ResearchAssistantPanel {
                     }
                 }
                 cx.notify();
-            }).log_err();
+            })
+            .log_err();
         }));
     }
 
@@ -454,21 +472,23 @@ impl ResearchAssistantPanel {
         let citation_key = extract_citation_key(&bibtex);
 
         cx.spawn_in(window, async move |this, cx| {
-            let write_result = cx.background_spawn({
-                let path = path.clone();
-                let bibtex = bibtex_to_write.clone();
-                async move {
-                    let existing = std::fs::read_to_string(&path).unwrap_or_default();
-                    let separator = if existing.ends_with('\n') || existing.is_empty() {
-                        "\n"
-                    } else {
-                        "\n\n"
-                    };
-                    let new_content = format!("{}{}{}\n", existing, separator, bibtex);
-                    std::fs::write(&path, new_content)
-                        .with_context(|| format!("Failed to write to {}", path.display()))
-                }
-            }).await;
+            let write_result = cx
+                .background_spawn({
+                    let path = path.clone();
+                    let bibtex = bibtex_to_write.clone();
+                    async move {
+                        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+                        let separator = if existing.ends_with('\n') || existing.is_empty() {
+                            "\n"
+                        } else {
+                            "\n\n"
+                        };
+                        let new_content = format!("{}{}{}\n", existing, separator, bibtex);
+                        std::fs::write(&path, new_content)
+                            .with_context(|| format!("Failed to write to {}", path.display()))
+                    }
+                })
+                .await;
 
             this.update_in(&mut *cx, |this, _window, cx| {
                 match write_result {
@@ -494,8 +514,10 @@ impl ResearchAssistantPanel {
                     }
                 }
                 cx.notify();
-            }).log_err();
-        }).detach();
+            })
+            .log_err();
+        })
+        .detach();
     }
 
     fn insert_equation_to_editor(
@@ -524,7 +546,6 @@ impl ResearchAssistantPanel {
     fn copy_to_clipboard(&self, text: String, _window: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
     }
-
 }
 
 impl Focusable for ResearchAssistantPanel {
@@ -567,12 +588,7 @@ impl Panel for ResearchAssistantPanel {
         self.width.unwrap_or(px(400.0))
     }
 
-    fn set_size(
-        &mut self,
-        size: Option<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
+    fn set_size(&mut self, size: Option<Pixels>, _window: &mut Window, _cx: &mut Context<Self>) {
         self.width = size;
     }
 
@@ -620,52 +636,61 @@ impl Render for ResearchAssistantPanel {
                 .w_full();
 
             msg_container = msg_container.child(
-                h_flex()
-                    .gap_1()
-                    .mb_1()
-                    .child(
-                        Label::new(role_label)
-                            .size(LabelSize::Small)
-                            .weight(FontWeight::BOLD),
-                    ),
+                h_flex().gap_1().mb_1().child(
+                    Label::new(role_label)
+                        .size(LabelSize::Small)
+                        .weight(FontWeight::BOLD),
+                ),
             );
 
-            msg_container = msg_container.child(
-                div().child(Label::new(message.content.clone()).size(LabelSize::Small)),
-            );
+            msg_container = msg_container
+                .child(div().child(Label::new(message.content.clone()).size(LabelSize::Small)));
 
             if !message.actions.is_empty() {
                 let mut action_row = h_flex().gap_1().mt_1().flex_wrap();
 
                 for (action_index, action) in message.actions.iter().enumerate() {
                     match action {
-                        MessageAction::InsertCitation { bibtex, citation_key } => {
+                        MessageAction::InsertCitation {
+                            bibtex,
+                            citation_key,
+                        } => {
                             let bibtex = bibtex.clone();
                             let citation_key = citation_key.clone();
                             action_row = action_row.child(
                                 Button::new(
-                                    SharedString::from(format!("insert-cite-{}-{}", index, action_index)),
+                                    SharedString::from(format!(
+                                        "insert-cite-{}-{}",
+                                        index, action_index
+                                    )),
                                     format!("Insert {}", citation_key),
                                 )
                                 .style(ButtonStyle::Tinted(TintColor::Accent))
                                 .size(ButtonSize::Compact)
-                                .on_click(cx.listener(move |this, _event, window, cx| {
-                                    this.insert_bibtex_to_file(bibtex.clone(), window, cx);
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _event, window, cx| {
+                                        this.insert_bibtex_to_file(bibtex.clone(), window, cx);
+                                    },
+                                )),
                             );
                         }
                         MessageAction::InsertEquation { latex } => {
                             let latex = latex.clone();
                             action_row = action_row.child(
                                 Button::new(
-                                    SharedString::from(format!("insert-eq-{}-{}", index, action_index)),
+                                    SharedString::from(format!(
+                                        "insert-eq-{}-{}",
+                                        index, action_index
+                                    )),
                                     "Insert at Cursor",
                                 )
                                 .style(ButtonStyle::Tinted(TintColor::Accent))
                                 .size(ButtonSize::Compact)
-                                .on_click(cx.listener(move |this, _event, window, cx| {
-                                    this.insert_equation_to_editor(latex.clone(), window, cx);
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _event, window, cx| {
+                                        this.insert_equation_to_editor(latex.clone(), window, cx);
+                                    },
+                                )),
                             );
                         }
                         MessageAction::CopyToClipboard { text } => {
@@ -677,9 +702,11 @@ impl Render for ResearchAssistantPanel {
                                 )
                                 .style(ButtonStyle::Subtle)
                                 .size(ButtonSize::Compact)
-                                .on_click(cx.listener(move |this, _event, window, cx| {
-                                    this.copy_to_clipboard(text.clone(), window, cx);
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _event, window, cx| {
+                                        this.copy_to_clipboard(text.clone(), window, cx);
+                                    },
+                                )),
                             );
                         }
                     }
@@ -720,10 +747,7 @@ impl Render for ResearchAssistantPanel {
                     .border_b_1()
                     .border_color(cx.theme().colors().border)
                     .justify_between()
-                    .child(
-                        Label::new("Research Assistant")
-                            .weight(FontWeight::BOLD),
-                    )
+                    .child(Label::new("Research Assistant").weight(FontWeight::BOLD))
                     .child(context_indicator),
             )
             .child(message_list)
@@ -734,37 +758,36 @@ impl Render for ResearchAssistantPanel {
                     .border_color(cx.theme().colors().border)
                     .gap_1()
                     .child(
-                        div()
-                            .flex_grow()
-                            .child(
-                                v_flex()
+                        div().flex_grow().child(
+                            v_flex().child(
+                                div()
+                                    .id("research-input")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(cx.theme().colors().border)
+                                    .bg(cx.theme().colors().editor_background)
                                     .child(
-                                        div()
-                                            .id("research-input")
-                                            .px_2()
-                                            .py_1()
-                                            .rounded_md()
-                                            .border_1()
-                                            .border_color(cx.theme().colors().border)
-                                            .bg(cx.theme().colors().editor_background)
-                                            .child(
-                                                Label::new(if self.input_text.is_empty() {
-                                                    "Search papers, paste DOI/arXiv, or eq: ...".to_string()
-                                                } else {
-                                                    self.input_text.clone()
-                                                })
-                                                .size(LabelSize::Small)
-                                                .color(if self.input_text.is_empty() {
-                                                    Color::Muted
-                                                } else {
-                                                    Color::Default
-                                                }),
-                                            )
-                                            .on_click(cx.listener(|_this, _event, window, cx| {
-                                                cx.focus_self(window);
-                                            })),
-                                    ),
+                                        Label::new(if self.input_text.is_empty() {
+                                            "Search papers, paste DOI/arXiv, or eq: ...".to_string()
+                                        } else {
+                                            self.input_text.clone()
+                                        })
+                                        .size(LabelSize::Small)
+                                        .color(
+                                            if self.input_text.is_empty() {
+                                                Color::Muted
+                                            } else {
+                                                Color::Default
+                                            },
+                                        ),
+                                    )
+                                    .on_click(cx.listener(|_this, _event, window, cx| {
+                                        cx.focus_self(window);
+                                    })),
                             ),
+                        ),
                     )
                     .child(
                         Button::new("send-btn", "Send")
@@ -827,11 +850,25 @@ struct SemanticScholarExternalIds {
     arxiv: Option<String>,
 }
 
+// Encodes unreserved characters per RFC 3986, but preserves alphanumerics,
+// '-', '_', '.', '~' and converts spaces to '+' for query parameter use.
+const QUERY_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
+fn url_encode_query(query: &str) -> String {
+    utf8_percent_encode(query, QUERY_ENCODE_SET)
+        .to_string()
+        .replace("%20", "+")
+}
+
 async fn search_semantic_scholar(
     http_client: &Arc<dyn http_client::HttpClient>,
     query: &str,
 ) -> anyhow::Result<Vec<PaperInfo>> {
-    let encoded_query = query.replace(' ', "+");
+    let encoded_query = url_encode_query(query);
     let url = format!(
         "https://api.semanticscholar.org/graph/v1/paper/search?query={}&fields=title,authors,year,externalIds,abstract&limit=10",
         encoded_query
@@ -877,7 +914,10 @@ async fn search_semantic_scholar(
                 .unwrap_or_else(|| "n.d.".to_string());
 
             let doi = paper.external_ids.as_ref().and_then(|ids| ids.doi.clone());
-            let arxiv_id = paper.external_ids.as_ref().and_then(|ids| ids.arxiv.clone());
+            let arxiv_id = paper
+                .external_ids
+                .as_ref()
+                .and_then(|ids| ids.arxiv.clone());
 
             let bibtex = generate_bibtex_from_paper(
                 paper.title.as_deref().unwrap_or("Untitled"),
@@ -957,7 +997,7 @@ async fn fetch_paper_info_by_arxiv(
     http_client: &Arc<dyn http_client::HttpClient>,
     arxiv_id: &str,
 ) -> anyhow::Result<PaperInfo> {
-    let url = format!("http://export.arxiv.org/api/query?id_list={}", arxiv_id);
+    let url = format!("https://export.arxiv.org/api/query?id_list={}", arxiv_id);
 
     let request = http_client::http::Request::builder()
         .method(http_client::Method::GET)
@@ -1083,43 +1123,133 @@ fn generate_latex_equation(description: &str) -> String {
     let desc = description.to_lowercase();
 
     let equations: &[(&[&str], &str)] = &[
-        (&["quadratic formula", "quadratic"], r"x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}"),
+        (
+            &["quadratic formula", "quadratic"],
+            r"x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}",
+        ),
         (&["pythagorean", "pythagoras"], r"a^2 + b^2 = c^2"),
-        (&["euler", "euler's identity", "euler identity"], r"e^{i\pi} + 1 = 0"),
-        (&["euler's formula", "euler formula", "complex exponential"], r"e^{ix} = \cos(x) + i\sin(x)"),
-        (&["binomial", "binomial theorem"], r"(x + y)^n = \sum_{k=0}^{n} \binom{n}{k} x^{n-k} y^k"),
-        (&["bayes", "bayes theorem", "bayesian"], r"P(A|B) = \frac{P(B|A) \cdot P(A)}{P(B)}"),
-        (&["normal distribution", "gaussian", "bell curve"], r"f(x) = \frac{1}{\sigma\sqrt{2\pi}} e^{-\frac{(x-\mu)^2}{2\sigma^2}}"),
-        (&["standard deviation"], r"\sigma = \sqrt{\frac{1}{N}\sum_{i=1}^{N}(x_i - \mu)^2}"),
-        (&["variance"], r"\sigma^2 = \frac{1}{N}\sum_{i=1}^{N}(x_i - \mu)^2"),
-        (&["mean", "average", "arithmetic mean"], r"\bar{x} = \frac{1}{n}\sum_{i=1}^{n} x_i"),
-        (&["taylor series", "taylor expansion"], r"f(x) = \sum_{n=0}^{\infty} \frac{f^{(n)}(a)}{n!}(x-a)^n"),
-        (&["maclaurin series", "maclaurin"], r"f(x) = \sum_{n=0}^{\infty} \frac{f^{(n)}(0)}{n!} x^n"),
-        (&["fourier transform"], r"F(\omega) = \int_{-\infty}^{\infty} f(t) e^{-i\omega t} \, dt"),
-        (&["inverse fourier"], r"f(t) = \frac{1}{2\pi} \int_{-\infty}^{\infty} F(\omega) e^{i\omega t} \, d\omega"),
-        (&["laplace transform"], r"F(s) = \int_{0}^{\infty} f(t) e^{-st} \, dt"),
-        (&["derivative", "differentiation", "derivative definition"], r"f'(x) = \lim_{h \to 0} \frac{f(x+h) - f(x)}{h}"),
+        (
+            &["euler", "euler's identity", "euler identity"],
+            r"e^{i\pi} + 1 = 0",
+        ),
+        (
+            &["euler's formula", "euler formula", "complex exponential"],
+            r"e^{ix} = \cos(x) + i\sin(x)",
+        ),
+        (
+            &["binomial", "binomial theorem"],
+            r"(x + y)^n = \sum_{k=0}^{n} \binom{n}{k} x^{n-k} y^k",
+        ),
+        (
+            &["bayes", "bayes theorem", "bayesian"],
+            r"P(A|B) = \frac{P(B|A) \cdot P(A)}{P(B)}",
+        ),
+        (
+            &["normal distribution", "gaussian", "bell curve"],
+            r"f(x) = \frac{1}{\sigma\sqrt{2\pi}} e^{-\frac{(x-\mu)^2}{2\sigma^2}}",
+        ),
+        (
+            &["standard deviation"],
+            r"\sigma = \sqrt{\frac{1}{N}\sum_{i=1}^{N}(x_i - \mu)^2}",
+        ),
+        (
+            &["variance"],
+            r"\sigma^2 = \frac{1}{N}\sum_{i=1}^{N}(x_i - \mu)^2",
+        ),
+        (
+            &["mean", "average", "arithmetic mean"],
+            r"\bar{x} = \frac{1}{n}\sum_{i=1}^{n} x_i",
+        ),
+        (
+            &["taylor series", "taylor expansion"],
+            r"f(x) = \sum_{n=0}^{\infty} \frac{f^{(n)}(a)}{n!}(x-a)^n",
+        ),
+        (
+            &["maclaurin series", "maclaurin"],
+            r"f(x) = \sum_{n=0}^{\infty} \frac{f^{(n)}(0)}{n!} x^n",
+        ),
+        (
+            &["fourier transform"],
+            r"F(\omega) = \int_{-\infty}^{\infty} f(t) e^{-i\omega t} \, dt",
+        ),
+        (
+            &["inverse fourier"],
+            r"f(t) = \frac{1}{2\pi} \int_{-\infty}^{\infty} F(\omega) e^{i\omega t} \, d\omega",
+        ),
+        (
+            &["laplace transform"],
+            r"F(s) = \int_{0}^{\infty} f(t) e^{-st} \, dt",
+        ),
+        (
+            &["derivative", "differentiation", "derivative definition"],
+            r"f'(x) = \lim_{h \to 0} \frac{f(x+h) - f(x)}{h}",
+        ),
         (&["partial derivative"], r"\frac{\partial f}{\partial x}"),
-        (&["integral", "integration", "definite integral"], r"\int_{a}^{b} f(x) \, dx"),
+        (
+            &["integral", "integration", "definite integral"],
+            r"\int_{a}^{b} f(x) \, dx",
+        ),
         (&["indefinite integral"], r"\int f(x) \, dx = F(x) + C"),
         (&["double integral"], r"\iint_D f(x,y) \, dA"),
         (&["triple integral"], r"\iiint_V f(x,y,z) \, dV"),
-        (&["gradient", "grad", "nabla"], r"\nabla f = \frac{\partial f}{\partial x}\hat{i} + \frac{\partial f}{\partial y}\hat{j} + \frac{\partial f}{\partial z}\hat{k}"),
-        (&["divergence", "div"], r"\nabla \cdot \mathbf{F} = \frac{\partial F_x}{\partial x} + \frac{\partial F_y}{\partial y} + \frac{\partial F_z}{\partial z}"),
-        (&["curl"], r"\nabla \times \mathbf{F} = \begin{vmatrix} \hat{i} & \hat{j} & \hat{k} \\ \frac{\partial}{\partial x} & \frac{\partial}{\partial y} & \frac{\partial}{\partial z} \\ F_x & F_y & F_z \end{vmatrix}"),
-        (&["matrix", "2x2 matrix"], r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}"),
-        (&["3x3 matrix"], r"\begin{pmatrix} a & b & c \\ d & e & f \\ g & h & i \end{pmatrix}"),
-        (&["determinant", "det"], r"\det(A) = \begin{vmatrix} a & b \\ c & d \end{vmatrix} = ad - bc"),
+        (
+            &["gradient", "grad", "nabla"],
+            r"\nabla f = \frac{\partial f}{\partial x}\hat{i} + \frac{\partial f}{\partial y}\hat{j} + \frac{\partial f}{\partial z}\hat{k}",
+        ),
+        (
+            &["divergence", "div"],
+            r"\nabla \cdot \mathbf{F} = \frac{\partial F_x}{\partial x} + \frac{\partial F_y}{\partial y} + \frac{\partial F_z}{\partial z}",
+        ),
+        (
+            &["curl"],
+            r"\nabla \times \mathbf{F} = \begin{vmatrix} \hat{i} & \hat{j} & \hat{k} \\ \frac{\partial}{\partial x} & \frac{\partial}{\partial y} & \frac{\partial}{\partial z} \\ F_x & F_y & F_z \end{vmatrix}",
+        ),
+        (
+            &["matrix", "2x2 matrix"],
+            r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}",
+        ),
+        (
+            &["3x3 matrix"],
+            r"\begin{pmatrix} a & b & c \\ d & e & f \\ g & h & i \end{pmatrix}",
+        ),
+        (
+            &["determinant", "det"],
+            r"\det(A) = \begin{vmatrix} a & b \\ c & d \end{vmatrix} = ad - bc",
+        ),
         (&["eigenvalue", "eigen"], r"A\mathbf{v} = \lambda\mathbf{v}"),
-        (&["cross entropy", "cross-entropy"], r"H(p, q) = -\sum_{x} p(x) \log q(x)"),
-        (&["entropy", "shannon entropy"], r"H(X) = -\sum_{i=1}^{n} p(x_i) \log_2 p(x_i)"),
-        (&["kl divergence", "kullback-leibler"], r"D_{KL}(P \| Q) = \sum_{x} P(x) \log \frac{P(x)}{Q(x)}"),
-        (&["softmax"], r"\text{softmax}(x_i) = \frac{e^{x_i}}{\sum_{j=1}^{n} e^{x_j}}"),
+        (
+            &["cross entropy", "cross-entropy"],
+            r"H(p, q) = -\sum_{x} p(x) \log q(x)",
+        ),
+        (
+            &["entropy", "shannon entropy"],
+            r"H(X) = -\sum_{i=1}^{n} p(x_i) \log_2 p(x_i)",
+        ),
+        (
+            &["kl divergence", "kullback-leibler"],
+            r"D_{KL}(P \| Q) = \sum_{x} P(x) \log \frac{P(x)}{Q(x)}",
+        ),
+        (
+            &["softmax"],
+            r"\text{softmax}(x_i) = \frac{e^{x_i}}{\sum_{j=1}^{n} e^{x_j}}",
+        ),
         (&["sigmoid"], r"\sigma(x) = \frac{1}{1 + e^{-x}}"),
-        (&["relu", "rectified linear"], r"\text{ReLU}(x) = \max(0, x)"),
-        (&["mse", "mean squared error"], r"\text{MSE} = \frac{1}{n}\sum_{i=1}^{n}(y_i - \hat{y}_i)^2"),
-        (&["cross product"], r"\mathbf{a} \times \mathbf{b} = \|\mathbf{a}\|\|\mathbf{b}\|\sin(\theta)\hat{n}"),
-        (&["dot product"], r"\mathbf{a} \cdot \mathbf{b} = \sum_{i=1}^{n} a_i b_i"),
+        (
+            &["relu", "rectified linear"],
+            r"\text{ReLU}(x) = \max(0, x)",
+        ),
+        (
+            &["mse", "mean squared error"],
+            r"\text{MSE} = \frac{1}{n}\sum_{i=1}^{n}(y_i - \hat{y}_i)^2",
+        ),
+        (
+            &["cross product"],
+            r"\mathbf{a} \times \mathbf{b} = \|\mathbf{a}\|\|\mathbf{b}\|\sin(\theta)\hat{n}",
+        ),
+        (
+            &["dot product"],
+            r"\mathbf{a} \cdot \mathbf{b} = \sum_{i=1}^{n} a_i b_i",
+        ),
         (&["sum", "summation"], r"\sum_{i=1}^{n} a_i"),
         (&["product", "product notation"], r"\prod_{i=1}^{n} a_i"),
         (&["limit"], r"\lim_{x \to a} f(x)"),
@@ -1128,16 +1258,44 @@ fn generate_latex_equation(description: &str) -> String {
         (&["square root", "sqrt"], r"\sqrt{x}"),
         (&["nth root"], r"\sqrt[n]{x}"),
         (&["absolute value", "abs"], r"|x|"),
-        (&["binomial coefficient", "choose", "combination"], r"\binom{n}{k} = \frac{n!}{k!(n-k)!}"),
-        (&["stirling", "stirling's approximation"], r"n! \approx \sqrt{2\pi n}\left(\frac{n}{e}\right)^n"),
-        (&["schrodinger", "schrödinger", "schroedinger"], r"i\hbar\frac{\partial}{\partial t}\Psi = \hat{H}\Psi"),
-        (&["maxwell", "maxwell's equations"], r"\nabla \cdot \mathbf{E} = \frac{\rho}{\epsilon_0}, \quad \nabla \cdot \mathbf{B} = 0, \quad \nabla \times \mathbf{E} = -\frac{\partial \mathbf{B}}{\partial t}, \quad \nabla \times \mathbf{B} = \mu_0\mathbf{J} + \mu_0\epsilon_0\frac{\partial \mathbf{E}}{\partial t}"),
-        (&["einstein", "e=mc2", "mass energy", "energy mass"], r"E = mc^2"),
+        (
+            &["binomial coefficient", "choose", "combination"],
+            r"\binom{n}{k} = \frac{n!}{k!(n-k)!}",
+        ),
+        (
+            &["stirling", "stirling's approximation"],
+            r"n! \approx \sqrt{2\pi n}\left(\frac{n}{e}\right)^n",
+        ),
+        (
+            &["schrodinger", "schrödinger", "schroedinger"],
+            r"i\hbar\frac{\partial}{\partial t}\Psi = \hat{H}\Psi",
+        ),
+        (
+            &["maxwell", "maxwell's equations"],
+            r"\nabla \cdot \mathbf{E} = \frac{\rho}{\epsilon_0}, \quad \nabla \cdot \mathbf{B} = 0, \quad \nabla \times \mathbf{E} = -\frac{\partial \mathbf{B}}{\partial t}, \quad \nabla \times \mathbf{B} = \mu_0\mathbf{J} + \mu_0\epsilon_0\frac{\partial \mathbf{E}}{\partial t}",
+        ),
+        (
+            &["einstein", "e=mc2", "mass energy", "energy mass"],
+            r"E = mc^2",
+        ),
         (&["newton's second law", "f=ma", "force"], r"F = ma"),
-        (&["gravitational force", "gravity", "newton's law of gravitation"], r"F = G\frac{m_1 m_2}{r^2}"),
+        (
+            &[
+                "gravitational force",
+                "gravity",
+                "newton's law of gravitation",
+            ],
+            r"F = G\frac{m_1 m_2}{r^2}",
+        ),
         (&["ideal gas", "ideal gas law"], r"PV = nRT"),
-        (&["snr", "signal to noise", "signal-to-noise"], r"\text{SNR} = \frac{P_{\text{signal}}}{P_{\text{noise}}} = 10 \log_{10}\left(\frac{P_{\text{signal}}}{P_{\text{noise}}}\right) \text{ dB}"),
-        (&["shannon capacity", "channel capacity"], r"C = B \log_2\left(1 + \frac{S}{N}\right)"),
+        (
+            &["snr", "signal to noise", "signal-to-noise"],
+            r"\text{SNR} = \frac{P_{\text{signal}}}{P_{\text{noise}}} = 10 \log_{10}\left(\frac{P_{\text{signal}}}{P_{\text{noise}}}\right) \text{ dB}",
+        ),
+        (
+            &["shannon capacity", "channel capacity"],
+            r"C = B \log_2\left(1 + \frac{S}{N}\right)",
+        ),
     ];
 
     for (keywords, latex) in equations {
@@ -1522,5 +1680,49 @@ mod tests {
     #[test]
     fn test_truncate_empty_string() {
         assert_eq!(truncate_to_char_boundary("", 2000), "");
+    }
+
+    #[test]
+    fn test_url_encode_query_spaces() {
+        assert_eq!(url_encode_query("machine learning"), "machine+learning");
+    }
+
+    #[test]
+    fn test_url_encode_query_special_characters() {
+        assert_eq!(url_encode_query("a&b"), "a%26b");
+        assert_eq!(url_encode_query("a#b"), "a%23b");
+        assert_eq!(url_encode_query("a=b"), "a%3Db");
+        assert_eq!(url_encode_query("a?b"), "a%3Fb");
+        assert_eq!(url_encode_query("a+b"), "a%2Bb");
+        assert_eq!(url_encode_query("100%"), "100%25");
+    }
+
+    #[test]
+    fn test_url_encode_query_unicode() {
+        let encoded = url_encode_query("Schr\u{00f6}dinger");
+        assert!(encoded.contains("Schr"));
+        assert!(encoded.contains("%C3%B6"));
+        assert!(encoded.contains("dinger"));
+    }
+
+    #[test]
+    fn test_url_encode_query_empty() {
+        assert_eq!(url_encode_query(""), "");
+    }
+
+    #[test]
+    fn test_url_encode_query_preserves_unreserved() {
+        assert_eq!(
+            url_encode_query("abc-def_ghi.jkl~mno"),
+            "abc-def_ghi.jkl~mno"
+        );
+    }
+
+    #[test]
+    fn test_url_encode_query_mixed() {
+        assert_eq!(
+            url_encode_query("deep learning & NLP: a survey?"),
+            "deep+learning+%26+NLP%3A+a+survey%3F"
+        );
     }
 }
