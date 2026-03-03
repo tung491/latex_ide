@@ -21,7 +21,7 @@ impl LatexStatusIndicator {
         compiler: Entity<LatexCompiler>,
         cx: &mut Context<Self>,
     ) {
-        self._subscription = Some(cx.subscribe(&compiler, |this, _, _event, cx| {
+        self._subscription = Some(cx.subscribe(&compiler, |_this, _, _event, cx| {
             cx.notify();
         }));
         self.compiler = Some(compiler.downgrade());

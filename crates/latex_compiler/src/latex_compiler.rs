@@ -1,10 +1,12 @@
 mod compile_log_panel;
 mod compiler;
+mod diagnostics_panel;
 mod status_indicator;
 
 use compile_log_panel::CompileLogPanel;
 use compiler::LatexCompiler;
-use gpui::App;
+use diagnostics_panel::DiagnosticsPanel;
+use gpui::{App, AppContext as _, Context};
 use status_indicator::LatexStatusIndicator;
 use workspace::Workspace;
 
@@ -31,11 +33,14 @@ pub fn init(cx: &mut App) {
             let compile_log_panel = cx.new(|cx| CompileLogPanel::new(compiler.clone(), cx));
             workspace.add_panel(compile_log_panel, window, cx);
 
+            let diagnostics_panel = cx.new(|cx| DiagnosticsPanel::new(compiler.clone(), cx));
+            workspace.add_panel(diagnostics_panel, window, cx);
+
             workspace
                 .register_action({
                     let compiler = compiler.clone();
                     move |_workspace, _action: &zed_actions::preview::latex::CompileLatex, _window, cx| {
-                        compiler.update(cx, |compiler, cx| {
+                        compiler.update(cx, |compiler: &mut LatexCompiler, cx: &mut Context<LatexCompiler>| {
                             compiler.compile_now(cx);
                         });
                     }
@@ -45,7 +50,7 @@ pub fn init(cx: &mut App) {
                 .register_action({
                     let compiler = compiler.clone();
                     move |_workspace, _action: &zed_actions::preview::latex::StopCompilation, _window, cx| {
-                        compiler.update(cx, |compiler, cx| {
+                        compiler.update(cx, |compiler: &mut LatexCompiler, cx: &mut Context<LatexCompiler>| {
                             compiler.stop_compilation(cx);
                         });
                     }
@@ -57,12 +62,28 @@ pub fn init(cx: &mut App) {
                 },
             );
 
+            workspace.register_action(
+                |workspace, _action: &zed_actions::preview::latex::ShowDiagnostics, window, cx| {
+                    workspace.toggle_panel_focus::<DiagnosticsPanel>(window, cx);
+                },
+            );
+
             workspace
                 .register_action({
                     let compiler = compiler.clone();
                     move |_workspace, _action: &zed_actions::preview::latex::ToggleAutoCompile, _window, cx| {
-                        compiler.update(cx, |compiler, cx| {
+                        compiler.update(cx, |compiler: &mut LatexCompiler, cx: &mut Context<LatexCompiler>| {
                             compiler.toggle_auto_compile(cx);
+                        });
+                    }
+                });
+
+            workspace
+                .register_action({
+                    let compiler = compiler.clone();
+                    move |_workspace, _action: &zed_actions::preview::latex::ToggleAutoFix, _window, cx| {
+                        compiler.update(cx, |compiler: &mut LatexCompiler, cx: &mut Context<LatexCompiler>| {
+                            compiler.toggle_auto_fix(cx);
                         });
                     }
                 });

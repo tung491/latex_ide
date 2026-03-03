@@ -1507,7 +1507,8 @@
     "context": "Editor",
     "use_key_equivalents": true,
     "bindings": {
-      "cmd-shift-j": "pdf::SyncTexForwardSearch"
+      "cmd-shift-j": "pdf::SyncTexForwardSearch",
+      "cmd-shift-m": "latex::ShowDiagnostics"
     }
   },
   {

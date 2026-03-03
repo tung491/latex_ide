@@ -12,6 +12,64 @@ use std::{
 };
 use util::ResultExt as _;
 
+static LATEX_ERROR_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^! (.+)$").expect("latex error regex is valid")
+});
+
+static LATEX_LINE_NUMBER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^l\.(\d+)\s*(.*)$").expect("latex line number regex is valid")
+});
+
+static LATEX_WARNING_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:LaTeX|Package (\w+)) Warning:\s*(.+?)(?:\s+on input line (\d+))?\.?\s*$")
+        .expect("latex warning regex is valid")
+});
+
+static LATEX_BADBOX_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^((?:Over|Under)full \\[hv]box .+?) at lines? (\d+)(?:--(\d+))?")
+        .expect("latex badbox regex is valid")
+});
+
+static LATEX_FILE_OPEN_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\(([^\s()]+\.(?:tex|sty|cls|bbl|aux|bib))")
+        .expect("latex file open regex is valid")
+});
+
+static UNDEFINED_CONTROL_SEQUENCE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?s)Undefined control sequence.*\\(\w+)")
+        .expect("undefined control sequence regex is valid")
+});
+
+static MISSING_BEGIN_DOCUMENT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"Missing \\begin\{document\}")
+        .expect("missing begin document regex is valid")
+});
+
+static MISSING_DOLLAR_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"Missing \$ inserted")
+        .expect("missing dollar regex is valid")
+});
+
+static MISSING_BRACE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"Missing [{}] inserted")
+        .expect("missing brace regex is valid")
+});
+
+static UNDEFINED_ENVIRONMENT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"Environment (\w+) undefined")
+        .expect("undefined environment regex is valid")
+});
+
+static FILE_NOT_FOUND_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"File `([^']+)' not found|I can't find file `([^']+)'")
+        .expect("file not found regex is valid")
+});
+
+static MISSING_END_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\\begin\{(\w+)\}.*ended by \\end\{(\w+)\}|Missing \\endgroup")
+        .expect("missing end regex is valid")
+});
+
 const DEBOUNCE_DURATION: Duration = Duration::from_millis(500);
 const SUCCESS_DISPLAY_DURATION: Duration = Duration::from_secs(3);
 
@@ -49,6 +107,32 @@ pub struct TexProjectStructure {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticSeverity {
+    Error,
+    Warning,
+    BadBox,
+}
+
+#[derive(Debug, Clone)]
+pub struct LatexFix {
+    pub description: String,
+    pub replacement: String,
+    pub line: usize,
+    pub file: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct LatexDiagnostic {
+    pub file: String,
+    pub line: usize,
+    pub column: Option<usize>,
+    pub message: String,
+    pub severity: DiagnosticSeverity,
+    pub raw_context: String,
+    pub suggested_fixes: Vec<LatexFix>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompilationState {
     Idle,
     Compiling,
@@ -58,13 +142,16 @@ pub enum CompilationState {
 
 pub enum CompilerEvent {
     StateChanged(CompilationState),
+    DiagnosticsUpdated,
 }
 
 pub struct LatexCompiler {
     project: Entity<Project>,
     state: CompilationState,
     auto_compile_enabled: bool,
+    auto_fix_enabled: bool,
     compile_log: String,
+    diagnostics: Vec<LatexDiagnostic>,
     debounce_task: Option<Task<()>>,
     compilation_task: Option<Task<()>>,
     success_reset_task: Option<Task<()>>,
@@ -94,7 +181,9 @@ impl LatexCompiler {
             project,
             state: CompilationState::Idle,
             auto_compile_enabled: true,
+            auto_fix_enabled: false,
             compile_log: String::new(),
+            diagnostics: Vec::new(),
             debounce_task: None,
             compilation_task: None,
             success_reset_task: None,
@@ -185,6 +274,25 @@ impl LatexCompiler {
         self.project_structure.as_ref()
     }
 
+    pub fn diagnostics(&self) -> &[LatexDiagnostic] {
+        &self.diagnostics
+    }
+
+    pub fn auto_fix_enabled(&self) -> bool {
+        self.auto_fix_enabled
+    }
+
+    pub fn toggle_auto_fix(&mut self, cx: &mut Context<Self>) {
+        self.auto_fix_enabled = !self.auto_fix_enabled;
+        cx.notify();
+    }
+
+    fn update_diagnostics(&mut self, cx: &mut Context<Self>) {
+        self.diagnostics = parse_latex_log(&self.compile_log);
+        cx.emit(CompilerEvent::DiagnosticsUpdated);
+        cx.notify();
+    }
+
     fn set_state(&mut self, state: CompilationState, cx: &mut Context<Self>) {
         self.state = state;
         cx.emit(CompilerEvent::StateChanged(state));
@@ -231,6 +339,8 @@ impl LatexCompiler {
                             this.compile_log.push_str(&stderr);
                         }
 
+                        this.update_diagnostics(cx);
+
                         if exit_success {
                             this.set_state(CompilationState::Success, cx);
                             this.success_reset_task =
@@ -252,6 +362,7 @@ impl LatexCompiler {
                     Err(error) => {
                         this.compile_log
                             .push_str(&format!("\nCompilation failed: {}\n", error));
+                        this.update_diagnostics(cx);
                         this.set_state(CompilationState::Error, cx);
                     }
                 }
@@ -434,6 +545,244 @@ fn run_latexmk(
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
 
     Ok((output.status.success(), stdout, stderr))
+}
+
+pub fn parse_latex_log(log: &str) -> Vec<LatexDiagnostic> {
+    let mut diagnostics = Vec::new();
+    let mut file_stack: Vec<String> = Vec::new();
+    let lines: Vec<&str> = log.lines().collect();
+    let line_count = lines.len();
+
+    let mut index = 0;
+    while index < line_count {
+        let line = lines[index];
+
+        track_file_context(line, &mut file_stack);
+
+        if let Some(captures) = LATEX_ERROR_REGEX.captures(line) {
+            let message = captures.get(1).map_or("", |m| m.as_str()).to_string();
+            let current_file = current_file_from_stack(&file_stack);
+            let mut error_line = 0;
+            let mut raw_context = line.to_string();
+
+            let mut search_index = index + 1;
+            while search_index < line_count && search_index < index + 10 {
+                let next_line = lines[search_index];
+                raw_context.push('\n');
+                raw_context.push_str(next_line);
+
+                if let Some(line_captures) = LATEX_LINE_NUMBER_REGEX.captures(next_line) {
+                    error_line = line_captures
+                        .get(1)
+                        .and_then(|m| m.as_str().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    break;
+                }
+                search_index += 1;
+            }
+
+            let mut diagnostic = LatexDiagnostic {
+                file: current_file,
+                line: error_line,
+                column: None,
+                message: message.clone(),
+                severity: DiagnosticSeverity::Error,
+                raw_context,
+                suggested_fixes: Vec::new(),
+            };
+
+            diagnostic.suggested_fixes = suggest_fixes(&diagnostic);
+            diagnostics.push(diagnostic);
+        } else if let Some(captures) = LATEX_WARNING_REGEX.captures(line) {
+            let package = captures.get(1).map(|m| m.as_str().to_string());
+            let warning_text = captures.get(2).map_or("", |m| m.as_str()).to_string();
+            let warning_line = captures
+                .get(3)
+                .and_then(|m| m.as_str().parse::<usize>().ok())
+                .unwrap_or(0);
+            let current_file = current_file_from_stack(&file_stack);
+
+            let message = if let Some(pkg) = package {
+                format!("Package {} warning: {}", pkg, warning_text)
+            } else {
+                warning_text
+            };
+
+            let mut diagnostic = LatexDiagnostic {
+                file: current_file,
+                line: warning_line,
+                column: None,
+                message,
+                severity: DiagnosticSeverity::Warning,
+                raw_context: line.to_string(),
+                suggested_fixes: Vec::new(),
+            };
+
+            diagnostic.suggested_fixes = suggest_fixes(&diagnostic);
+            diagnostics.push(diagnostic);
+        } else if let Some(captures) = LATEX_BADBOX_REGEX.captures(line) {
+            let message = captures.get(1).map_or("", |m| m.as_str()).to_string();
+            let badbox_line = captures
+                .get(2)
+                .and_then(|m| m.as_str().parse::<usize>().ok())
+                .unwrap_or(0);
+            let current_file = current_file_from_stack(&file_stack);
+
+            diagnostics.push(LatexDiagnostic {
+                file: current_file,
+                line: badbox_line,
+                column: None,
+                message,
+                severity: DiagnosticSeverity::BadBox,
+                raw_context: line.to_string(),
+                suggested_fixes: Vec::new(),
+            });
+        }
+
+        index += 1;
+    }
+
+    diagnostics
+}
+
+fn track_file_context(line: &str, file_stack: &mut Vec<String>) {
+    for captures in LATEX_FILE_OPEN_REGEX.captures_iter(line) {
+        if let Some(file_match) = captures.get(1) {
+            file_stack.push(file_match.as_str().to_string());
+        }
+    }
+
+    let close_count = line.chars().filter(|&c| c == ')').count();
+    let open_count = line.chars().filter(|&c| c == '(').count();
+    let net_close = close_count.saturating_sub(open_count);
+    for _ in 0..net_close {
+        file_stack.pop();
+    }
+}
+
+fn current_file_from_stack(file_stack: &[String]) -> String {
+    file_stack
+        .iter()
+        .rev()
+        .find(|f| f.ends_with(".tex"))
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn suggest_fixes(diagnostic: &LatexDiagnostic) -> Vec<LatexFix> {
+    let mut fixes = Vec::new();
+    let message = &diagnostic.message;
+    let raw = &diagnostic.raw_context;
+
+    if let Some(captures) = UNDEFINED_CONTROL_SEQUENCE_REGEX.captures(raw) {
+        let command = captures.get(1).map_or("", |m| m.as_str());
+        if let Some(package) = suggest_package_for_command(command) {
+            fixes.push(LatexFix {
+                description: format!("Add \\usepackage{{{}}}", package),
+                replacement: format!("\\usepackage{{{}}}", package),
+                line: 0,
+                file: diagnostic.file.clone(),
+            });
+        }
+    }
+
+    if MISSING_DOLLAR_REGEX.is_match(message) {
+        fixes.push(LatexFix {
+            description: "Wrap expression in math mode ($...$)".to_string(),
+            replacement: "$".to_string(),
+            line: diagnostic.line,
+            file: diagnostic.file.clone(),
+        });
+    }
+
+    if MISSING_BRACE_REGEX.is_match(message) {
+        fixes.push(LatexFix {
+            description: "Add missing brace".to_string(),
+            replacement: "}".to_string(),
+            line: diagnostic.line,
+            file: diagnostic.file.clone(),
+        });
+    }
+
+    if MISSING_BEGIN_DOCUMENT_REGEX.is_match(message) {
+        fixes.push(LatexFix {
+            description: "Add \\begin{document} before content".to_string(),
+            replacement: "\\begin{document}".to_string(),
+            line: diagnostic.line,
+            file: diagnostic.file.clone(),
+        });
+    }
+
+    if let Some(captures) = MISSING_END_REGEX.captures(raw) {
+        if let Some(env_name) = captures.get(1) {
+            fixes.push(LatexFix {
+                description: format!("Add \\end{{{}}}", env_name.as_str()),
+                replacement: format!("\\end{{{}}}", env_name.as_str()),
+                line: diagnostic.line,
+                file: diagnostic.file.clone(),
+            });
+        }
+    }
+
+    if let Some(captures) = UNDEFINED_ENVIRONMENT_REGEX.captures(message) {
+        if let Some(env_name) = captures.get(1) {
+            if let Some(package) = suggest_package_for_environment(env_name.as_str()) {
+                fixes.push(LatexFix {
+                    description: format!("Add \\usepackage{{{}}}", package),
+                    replacement: format!("\\usepackage{{{}}}", package),
+                    line: 0,
+                    file: diagnostic.file.clone(),
+                });
+            }
+        }
+    }
+
+    if FILE_NOT_FOUND_REGEX.is_match(raw) {
+        fixes.push(LatexFix {
+            description: "Check that the file path is correct and the file exists".to_string(),
+            replacement: String::new(),
+            line: diagnostic.line,
+            file: diagnostic.file.clone(),
+        });
+    }
+
+    fixes
+}
+
+fn suggest_package_for_command(command: &str) -> Option<&'static str> {
+    match command {
+        "textbf" | "textit" | "emph" => None,
+        "includegraphics" | "graphicspath" => Some("graphicx"),
+        "url" | "href" => Some("hyperref"),
+        "multicolumn" | "multirow" => Some("multirow"),
+        "toprule" | "midrule" | "bottomrule" | "cmidrule" => Some("booktabs"),
+        "lstlisting" | "lstinline" | "lstset" => Some("listings"),
+        "SI" | "si" | "num" | "ang" => Some("siunitx"),
+        "textcolor" | "colorbox" | "definecolor" => Some("xcolor"),
+        "tikz" | "tikzpicture" | "draw" | "node" | "path" => Some("tikz"),
+        "subcaption" | "subfigure" => Some("subcaption"),
+        "amsmath" | "align" | "equation" => Some("amsmath"),
+        "amssymb" | "mathbb" | "mathfrak" => Some("amssymb"),
+        "cancel" | "bcancel" | "xcancel" => Some("cancel"),
+        "verbatiminput" | "useverbatim" => Some("verbatim"),
+        "geometry" => Some("geometry"),
+        "setlength" => None,
+        _ => None,
+    }
+}
+
+fn suggest_package_for_environment(environment: &str) -> Option<&'static str> {
+    match environment {
+        "align" | "align*" | "gather" | "gather*" | "multline" | "multline*" => Some("amsmath"),
+        "figure" | "table" => None,
+        "lstlisting" => Some("listings"),
+        "tikzpicture" => Some("tikz"),
+        "multicols" => Some("multicol"),
+        "subfigure" | "subtable" => Some("subcaption"),
+        "algorithm" | "algorithmic" => Some("algorithm2e"),
+        "forest" => Some("forest"),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -658,5 +1007,215 @@ Hello world
         assert_eq!(includes[1].kind, TexIncludeKind::Include);
         assert_eq!(includes[2].kind, TexIncludeKind::Bibliography);
         assert!(includes.iter().all(|inc| inc.resolved_path.is_some()));
+    }
+
+    #[test]
+    fn test_parse_latex_error_with_line_number() {
+        let log = r#"(./main.tex
+! Undefined control sequence.
+l.15 \badcommand
+                {something}
+"#;
+        let diagnostics = parse_latex_log(log);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].severity, DiagnosticSeverity::Error);
+        assert_eq!(diagnostics[0].message, "Undefined control sequence.");
+        assert_eq!(diagnostics[0].line, 15);
+        assert_eq!(diagnostics[0].file, "./main.tex");
+    }
+
+    #[test]
+    fn test_parse_latex_error_missing_dollar() {
+        let log = r#"(./main.tex
+! Missing $ inserted.
+<inserted text>
+                $
+l.10 some math expression
+"#;
+        let diagnostics = parse_latex_log(log);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].severity, DiagnosticSeverity::Error);
+        assert_eq!(diagnostics[0].line, 10);
+        assert!(!diagnostics[0].suggested_fixes.is_empty());
+        assert!(diagnostics[0].suggested_fixes[0]
+            .description
+            .contains("math mode"));
+    }
+
+    #[test]
+    fn test_parse_latex_warning() {
+        let log = "LaTeX Warning: Reference `fig:missing' on page 1 undefined on input line 42.";
+        let diagnostics = parse_latex_log(log);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].severity, DiagnosticSeverity::Warning);
+        assert_eq!(diagnostics[0].line, 42);
+        assert!(diagnostics[0].message.contains("Reference"));
+    }
+
+    #[test]
+    fn test_parse_package_warning() {
+        let log = "Package hyperref Warning: Token not allowed in a PDF string on input line 55.";
+        let diagnostics = parse_latex_log(log);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].severity, DiagnosticSeverity::Warning);
+        assert!(diagnostics[0]
+            .message
+            .contains("Package hyperref warning"));
+        assert_eq!(diagnostics[0].line, 55);
+    }
+
+    #[test]
+    fn test_parse_badbox() {
+        let log = "Overfull \\hbox (15.0pt too wide) in paragraph at lines 20--25";
+        let diagnostics = parse_latex_log(log);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].severity, DiagnosticSeverity::BadBox);
+        assert_eq!(diagnostics[0].line, 20);
+        assert!(diagnostics[0].message.contains("Overfull"));
+    }
+
+    #[test]
+    fn test_parse_underfull_hbox() {
+        let log = "Underfull \\hbox (badness 10000) in paragraph at lines 30--35";
+        let diagnostics = parse_latex_log(log);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].severity, DiagnosticSeverity::BadBox);
+        assert_eq!(diagnostics[0].line, 30);
+    }
+
+    #[test]
+    fn test_parse_multiple_errors() {
+        let log = r#"(./main.tex
+! Undefined control sequence.
+l.5 \badcmd
+
+! Missing $ inserted.
+<inserted text>
+                $
+l.10 x_2
+"#;
+        let diagnostics = parse_latex_log(log);
+        assert_eq!(diagnostics.len(), 2);
+        assert_eq!(diagnostics[0].line, 5);
+        assert_eq!(diagnostics[1].line, 10);
+    }
+
+    #[test]
+    fn test_parse_empty_log() {
+        let diagnostics = parse_latex_log("");
+        assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn test_parse_success_log() {
+        let log = r#"This is pdfTeX, Version 3.14159265
+entering extended mode
+(./main.tex
+LaTeX2e <2023-11-01>
+(./main.aux)
+Output written on main.pdf (1 page, 1234 bytes).
+Transcript written on main.log."#;
+        let diagnostics = parse_latex_log(log);
+        let errors: Vec<_> = diagnostics
+            .iter()
+            .filter(|d| d.severity == DiagnosticSeverity::Error)
+            .collect();
+        assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn test_suggest_fix_undefined_control_sequence_graphicx() {
+        let diagnostic = LatexDiagnostic {
+            file: "./main.tex".to_string(),
+            line: 10,
+            column: None,
+            message: "Undefined control sequence.".to_string(),
+            severity: DiagnosticSeverity::Error,
+            raw_context: "! Undefined control sequence.\nl.10 \\includegraphics".to_string(),
+            suggested_fixes: Vec::new(),
+        };
+        let fixes = suggest_fixes(&diagnostic);
+        assert!(!fixes.is_empty());
+        assert!(fixes[0].description.contains("graphicx"));
+    }
+
+    #[test]
+    fn test_suggest_fix_missing_begin_document() {
+        let diagnostic = LatexDiagnostic {
+            file: "./main.tex".to_string(),
+            line: 1,
+            column: None,
+            message: "Missing \\begin{document}".to_string(),
+            severity: DiagnosticSeverity::Error,
+            raw_context: "! Missing \\begin{document}".to_string(),
+            suggested_fixes: Vec::new(),
+        };
+        let fixes = suggest_fixes(&diagnostic);
+        assert!(!fixes.is_empty());
+        assert!(fixes[0].description.contains("\\begin{document}"));
+    }
+
+    #[test]
+    fn test_suggest_fix_no_fix_for_generic_error() {
+        let diagnostic = LatexDiagnostic {
+            file: "./main.tex".to_string(),
+            line: 5,
+            column: None,
+            message: "Something went wrong".to_string(),
+            severity: DiagnosticSeverity::Error,
+            raw_context: "! Something went wrong".to_string(),
+            suggested_fixes: Vec::new(),
+        };
+        let fixes = suggest_fixes(&diagnostic);
+        assert!(fixes.is_empty());
+    }
+
+    #[test]
+    fn test_file_context_tracking() {
+        let log = r#"(./main.tex
+(./chapter1.tex
+! Undefined control sequence.
+l.5 \badcmd
+)
+! Another error.
+l.20 \oops
+"#;
+        let diagnostics = parse_latex_log(log);
+        assert_eq!(diagnostics.len(), 2);
+        assert_eq!(diagnostics[0].file, "./chapter1.tex");
+        assert_eq!(diagnostics[1].file, "./main.tex");
+    }
+
+    #[test]
+    fn test_suggest_package_for_known_commands() {
+        assert_eq!(suggest_package_for_command("includegraphics"), Some("graphicx"));
+        assert_eq!(suggest_package_for_command("href"), Some("hyperref"));
+        assert_eq!(suggest_package_for_command("toprule"), Some("booktabs"));
+        assert_eq!(suggest_package_for_command("textcolor"), Some("xcolor"));
+        assert_eq!(suggest_package_for_command("textbf"), None);
+        assert_eq!(suggest_package_for_command("unknowncmd"), None);
+    }
+
+    #[test]
+    fn test_suggest_package_for_known_environments() {
+        assert_eq!(suggest_package_for_environment("align"), Some("amsmath"));
+        assert_eq!(suggest_package_for_environment("tikzpicture"), Some("tikz"));
+        assert_eq!(suggest_package_for_environment("figure"), None);
+        assert_eq!(suggest_package_for_environment("unknownenv"), None);
+    }
+
+    #[test]
+    fn test_parse_file_not_found_error() {
+        let log = r#"(./main.tex
+! LaTeX Error: File `missing.sty' not found.
+l.3 \usepackage{missing}
+"#;
+        let diagnostics = parse_latex_log(log);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].severity, DiagnosticSeverity::Error);
+        assert!(diagnostics[0]
+            .suggested_fixes
+            .iter()
+            .any(|f| f.description.contains("file path")));
     }
 }

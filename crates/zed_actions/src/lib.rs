@@ -768,6 +768,14 @@ pub mod preview {
                 ShowCompileLog,
                 /// Toggles automatic compilation on file save.
                 ToggleAutoCompile,
+                /// Shows the LaTeX diagnostics panel with parsed errors and warnings.
+                ShowDiagnostics,
+                /// Applies a suggested fix for a LaTeX diagnostic.
+                ApplyLatexFix,
+                /// Applies all available auto-fixes for LaTeX diagnostics.
+                AutoFixAll,
+                /// Toggles automatic fix application for common errors.
+                ToggleAutoFix,
             ]
         );
     }
