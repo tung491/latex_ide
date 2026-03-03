@@ -718,6 +718,7 @@ fn main() {
         svg_preview::init(cx);
         pdf_viewer::init(cx);
         latex_bib::init(cx);
+        latex_completions::init(cx);
         latex_compiler::init(cx);
         onboarding::init(cx);
         settings_ui::init(cx);

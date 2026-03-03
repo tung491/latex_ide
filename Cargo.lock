@@ -9994,6 +9994,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "latex_completions"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "collections",
+ "editor",
+ "gpui",
+ "language",
+ "log",
+ "project",
+ "regex",
+ "text",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -22560,6 +22578,7 @@ dependencies = [
  "languages",
  "latex_bib",
  "latex_compiler",
+ "latex_completions",
  "line_ending_selector",
  "log",
  "markdown",

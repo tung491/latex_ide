@@ -148,6 +148,7 @@ language_selector.workspace = true
 language_tools.workspace = true
 languages = { workspace = true, features = ["load-grammars"] }
 latex_bib.workspace = true
+latex_completions.workspace = true
 latex_compiler.workspace = true
 line_ending_selector.workspace = true
 log.workspace = true
